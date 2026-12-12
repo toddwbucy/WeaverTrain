@@ -1,0 +1,35 @@
+{
+  "kind": "derived",
+  "name": "granite-4.2-30b-bf16",
+  "files": [
+    {
+      "path": "check.json",
+      "size": 131637,
+      "sha256": "fbbc754f9f4a3461b05090932666136f6deeca18d65ad85b6945419cae11b815",
+      "upstream": null
+    },
+    {
+      "path": "granite-4.2-30b-bf16.gguf",
+      "size": 58558182144,
+      "sha256": "082f9db8c5bf3fc25af2bf6475526b784d641f6cd453141d5319c5d2aaf1588b",
+      "upstream": null
+    },
+    {
+      "path": "provenance.json",
+      "size": 7718,
+      "sha256": "6233667abc883d729d4c5d5b412ff35b3f474afdc1912b47545bbb7b827b3bd5",
+      "upstream": null
+    }
+  ],
+  "source": {
+    "engine": "llama-cpp-gguf",
+    "input_tree_hash": "8b7aa9c7c6b38e45d27829b717edb5e69bded25a4ea1ca2a88d6a41afd1871b1",
+    "converter_commit": "e21cdc11a0461d8b0cbd28cc356d993bf6be7282",
+    "made_by_tree_hash": "4022bccb793a5afd78b4b7f6e1d90fe880594dfab146f6b32b660fb9a82f6bc5"
+  },
+  "local_dir_name": "granite-4.2-30b-bf16",
+  "schema": "weaver-train/tree-manifest/v1",
+  "created_at": "2026-12-12T22:49:09+00:00",
+  "tree_hash": "1358f329bfd43bf78138b69763c1d5e3392377faa19c7578261324a373651585",
+  "total_bytes": 58558321499
+}
