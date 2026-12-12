@@ -41,6 +41,9 @@ Open items:
 - **OPEN: signer identity.** IBM's signing page names `granite.preview@ibm.com` for Granite 4.2 and earlier.
   The certificate in this revision's `model.sig` names `Granite-sign@ibm.com`.
   No identity is pinned until the operator rules. Until then, the signature step stops.
+  A diagnostic run verified the signature as `Granite-sign@ibm.com`. The same run did not verify it as `granite.preview@ibm.com`.
+- **OPEN: signing packages.** `model-signing` 1.0.1 and 1.1.1 need `certifi` and `pyOpenSSL`, but they do not declare them.
+  The operator has not ruled whether to add them to the signing environment.
 - **OPEN: STE build.** The operator has not yet decided whether to retrain on the frozen Granite R1 build or to rebuild it.
 
 ## 2026-11-07: finish Granite R1 and park R2 until the loop cutover

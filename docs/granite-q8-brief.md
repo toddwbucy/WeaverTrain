@@ -83,5 +83,11 @@ The real conversion starts only from the merged commit.
   The certificate in this revision's `model.sig` names `Granite-sign@ibm.com`.
   Both use the identity provider `https://sigstore.verify.ibm.com/oauth2`.
   The identity in `config/gguf-q8.toml` stays empty until the operator rules.
+  A diagnostic run on 2026-12-12 used `model-signing` 1.1.1 with `certifi` and `pyOpenSSL` added.
+  With `Granite-sign@ibm.com`, the verification succeeded. With `granite.preview@ibm.com`, it failed with a mismatch of the certificate SAN.
+  That run was a measurement outside the procedure. It is not a procedure result.
+- **OPEN: signing packages.** `model-signing` 1.0.1 and 1.1.1 import `certifi` and `pyOpenSSL`, but they do not declare these packages.
+  Without the two packages, the verification stops at import.
+  `extra_packages` in `config/gguf-q8.toml` stays empty until the operator rules.
 - **OPEN: STE build.** The operator has not yet decided whether to retrain on the frozen Granite R1 build or to rebuild it.
 - The classifier training data needs a discussion with the operator before any work starts.
