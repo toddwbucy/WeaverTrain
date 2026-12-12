@@ -195,7 +195,6 @@ def prepare_toolchain(cfg: dict, root: Path) -> dict:
     run(["git", "clone", "--filter=blob:none", "--no-checkout", conv["repository"], p["src"]], log=log,
         timeout=TIMEOUT["git"])
     run(["git", "-C", p["src"], "checkout", "--detach", conv["commit"]], log=log, timeout=TIMEOUT["git"])
-    identity = converter_identity(p["src"], cfg)
 
     # The requirements file is written for pip (extra index URLs, best match across them),
     # so pip installs it, as upstream documents. uv only provides the interpreter.
@@ -217,6 +216,9 @@ def prepare_toolchain(cfg: dict, root: Path) -> dict:
     run(["cmake", "--build", p["build"], "--config", build["build_type"], "-j", jobs,
          "--target", *build["targets"]], env=env, log=log, timeout=TIMEOUT["build"])
 
+    # The checkout's identity is taken after the installs and the build, so the record and
+    # every later check see the same tree (and any byproduct in it is caught here, once).
+    identity = converter_identity(p["src"], cfg)
     record = {
         "converter": identity,
         "convert_environment": freeze(p["convert_venv"]),
@@ -279,6 +281,7 @@ def verify_signature(cfg: dict, root: Path, model_dir: Path, log: Path) -> dict:
     The identity is trusted only for the pinned repository and revision.
     """
     sign = cfg["signing"]
+    model_dir = model_dir.resolve()  # the verifier runs from a neutral directory
     source = model_source(cfg)
     require(source.get("repo_id") == sign.get("repository") and
             source.get("revision") == sign.get("revision"),
@@ -451,7 +454,7 @@ def step(run_dir: Path, record: dict, name: str):
 
 
 @contextlib.contextmanager
-def run_lock(run_dir: Path):
+def run_lock(run_dir: Path, holder: str = "this run"):
     """One command per run at a time: an exclusive lock on the run directory itself, held
     for the whole command. A second command on the run stops at once."""
     fd = os.open(run_dir, os.O_RDONLY)
@@ -459,7 +462,7 @@ def run_lock(run_dir: Path):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as e:
-            raise QuantizeError("another command holds this run; one command per run at a time") from e
+            raise QuantizeError(f"another command holds {holder}; one command at a time") from e
         yield
     finally:
         os.close(fd)
@@ -782,13 +785,21 @@ def require_apart(a: Path, b: Path, what: str) -> None:
 
 
 def writable_paths(model_dir: Path) -> list[str]:
-    """Q8-INPUT: files and directories of the reference tree that have a write bit."""
+    """Q8-INPUT ("the reference files stay read-only"): reference files with a write bit.
+
+    Directories are not checked: the store makes its files read-only, and a file added to
+    a directory is caught by the manifest check, which refuses unexpected files. A symlink
+    is reported as such, since the manifest refuses symlinks."""
     out = []
     for dirpath, dirnames, filenames in os.walk(model_dir):
         dirnames[:] = sorted(d for d in dirnames if d not in mf.IGNORED_DIRS)
-        for path in [Path(dirpath), *(Path(dirpath, f) for f in sorted(filenames))]:
-            if path.lstat().st_mode & 0o222:
-                out.append(path.relative_to(model_dir).as_posix())
+        for name in sorted(filenames):
+            path = Path(dirpath, name)
+            rel = path.relative_to(model_dir).as_posix()
+            if path.is_symlink():
+                out.append(f"{rel} (symlink)")
+            elif path.stat().st_mode & 0o222:
+                out.append(rel)
     return out
 
 
@@ -1002,10 +1013,13 @@ def cmd_seal(cfg, args) -> int:
     completed and that has no derived (or retired) manifest is a seal that stopped; sealing
     again checks every file once more and finishes it."""
     out, partial, retired = seal_paths(cfg)
-    partial.unlink(missing_ok=True)  # this command's own scratch, from a stopped seal
     run_dir = Path(args.run)
     require(run_dir.is_dir(), f"no run directory: {run_dir.name}")
-    with run_lock(run_dir):
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # One seal at a time for the derived manifests, then the run's own lock: the scratch
+    # file, the exists check and the rename are never shared between two seals.
+    with run_lock(out.parent, "the derived manifests"), run_lock(run_dir):
+        partial.unlink(missing_ok=True)  # this command's own scratch, from a stopped seal
         return seal_run(cfg, args, out, partial, retired)
 
 
@@ -1032,7 +1046,6 @@ def seal_run(cfg, args, out: Path, partial: Path, retired: Path) -> int:
     for path in run_dir.rglob("*"):
         path.chmod(path.stat().st_mode & ~0o222)
     run_dir.chmod(run_dir.stat().st_mode & ~0o222)
-    out.parent.mkdir(parents=True, exist_ok=True)
     m.save(partial)
     partial.replace(out)
     print(f"sealed: tree {m.tree_hash}")

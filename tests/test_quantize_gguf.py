@@ -256,6 +256,17 @@ def test_a_file_in_the_model_tree_cannot_stand_in_for_the_verifier(tmp_path, mon
     with pytest.raises(qg.QuantizeError, match="did not verify"):
         qg.verify_signature(cfg, root, model, tmp_path / "sig.log")
     assert not marker.exists()
+    # A relative model path is resolved before the verifier leaves for its neutral directory.
+    monkeypatch.chdir(tmp_path)
+    seen = []
+
+    class Proc:
+        returncode = 0
+        stdout = "Verification succeeded\n"
+
+    monkeypatch.setattr(qg, "run", lambda cmd, **k: seen.append(cmd) or Proc())
+    qg.verify_signature(cfg, root, Path("model"), tmp_path / "sig2.log")
+    assert Path(seen[0][-1]).is_absolute() and Path(seen[0][-1]) == model.resolve()
     assert not (model / "model_signing" / "__pycache__").exists()
 
 
@@ -659,8 +670,9 @@ def command_world(tiny_granite_gguf, tmp_path, monkeypatch):
     monkeypatch.setattr(qg, "verify_signature", lambda *a: {"verified": True, "identity": "test"})
     monkeypatch.setattr(qg, "model_identity", lambda c, d: {
         "name": tiny.name, "tree_hash": mf.require_tree(tiny, d), "manifest_sha256": "e" * 64})
-    for path in [*t["model_dir"].iterdir(), t["model_dir"]]:  # read-only, as the real store
+    for path in t["model_dir"].iterdir():  # files read-only, directory not: as the real store
         path.chmod(path.stat().st_mode & ~0o222)
+    t["model_dir"].chmod(0o755)
     run_dir = tmp_path / "run"
     ns = lambda **k: argparse.Namespace(model_dir=str(t["model_dir"]), **k)  # noqa: E731
     return cfg, run_dir, ns
@@ -803,12 +815,30 @@ def test_a_stopped_seal_finishes_on_a_second_call(command_world, monkeypatch, tm
         qg.cmd_seal(cfg, ns(run=str(run_dir)))
 
 
-def test_one_command_per_run_at_a_time(command_world):
+def test_one_seal_at_a_time_across_runs(command_world, monkeypatch, tmp_path):
+    """Self-review of round 2: the derived manifests are locked for the whole seal."""
+    import fcntl
+
+    cfg, run_dir, ns, out, partial, retired = sealable(command_world, monkeypatch, tmp_path)
+    partial.write_text("another seal's scratch")
+    fd = os.open(out.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(qg.QuantizeError, match="another command holds the derived manifests"):
+            qg.cmd_seal(cfg, ns(run=str(run_dir)))
+    finally:
+        os.close(fd)
+    assert partial.read_text() == "another seal's scratch"  # untouched while another seal runs
+    assert qg.load_record(run_dir)["status"] == "started"
+
+
+def test_one_command_per_run_at_a_time(command_world, monkeypatch, tmp_path):
     """Review round 2, finding 3."""
     import fcntl
 
     cfg, run_dir, ns = command_world
     assert qg.cmd_convert(cfg, ns(out=str(run_dir))) == 0
+    monkeypatch.setattr(qg, "REPO", tmp_path / "repo")  # seal makes manifests/derived
     before = qg.load_record(run_dir)
     fd = os.open(run_dir, os.O_RDONLY)
     try:
@@ -859,6 +889,15 @@ def test_a_writable_reference_tree_stops_the_run(command_world, monkeypatch):
     record = qg.load_record(run_dir)
     assert record["status"] == "failed" and record["steps"]["input_read_only"]["writable"] == ["config.json"]
     assert "signature" not in record["steps"]
+
+
+def test_read_only_check_covers_files_and_names_symlinks(tmp_path):
+    (tmp_path / "a").write_text("a")
+    (tmp_path / "a").chmod(0o444)
+    (tmp_path / "link").symlink_to(tmp_path / "a")
+    (tmp_path / ".cache").mkdir()
+    (tmp_path / ".cache" / "x.lock").write_text("")
+    assert qg.writable_paths(tmp_path) == ["link (symlink)"]
 
 
 def test_a_reference_change_after_conversion_fails_the_run(command_world, monkeypatch):
