@@ -1,0 +1,70 @@
+{
+  "kind": "derived",
+  "name": "granite-4.2-30b-q8_0",
+  "files": [
+    {
+      "path": "agreement.json",
+      "size": 1200,
+      "sha256": "837b4636079a091644543ac57076030bcfae60ae539155771ef8243f3c7c0ec8",
+      "upstream": null
+    },
+    {
+      "path": "check.json",
+      "size": 251024,
+      "sha256": "456c0060484191f2ca8b492474c5f812519793c4a6013d34a376d20144834fd9",
+      "upstream": null
+    },
+    {
+      "path": "convert.log",
+      "size": 86718,
+      "sha256": "48726f5f2e5562f1bd82e9a07ccb3419ffd45da96c2321fc4ec97c084780315d",
+      "upstream": null
+    },
+    {
+      "path": "cross.json",
+      "size": 143,
+      "sha256": "cb2c78fd97dd2f9629a808b98505b7d520ddc2996512aa3f89b68a6b331224e1",
+      "upstream": null
+    },
+    {
+      "path": "granite-4.2-30b-q8_0.gguf",
+      "size": 31111705344,
+      "sha256": "bd4d72b3377da4ab95b192575e4cd01d2babeb7042a1ebfa1e0e4d5345f5f888",
+      "upstream": null
+    },
+    {
+      "path": "load.json",
+      "size": 58748,
+      "sha256": "5257764b7ba4fca94a9b329ed6f0df54ed58cbf946c2af1c2c6f498482abdf65",
+      "upstream": null
+    },
+    {
+      "path": "provenance.json",
+      "size": 13457,
+      "sha256": "4d0e00974b6429a31b813b10afdefde82cf1bf9ca790492a8bcd340a13cc8106",
+      "upstream": null
+    },
+    {
+      "path": "server.log",
+      "size": 16682,
+      "sha256": "16c788f6a2fd3c6929e9d25d850681c3a8219159d15a26b73917e70b3735aacc",
+      "upstream": null
+    },
+    {
+      "path": "signature.log",
+      "size": 23,
+      "sha256": "10e7c840616a72cd8cabd945d2ba46b50b87ed77b1499c8f78e5c5d43cc4b2f2",
+      "upstream": null
+    }
+  ],
+  "source": {
+    "engine": "llama-cpp-gguf",
+    "input_tree_hash": "8b7aa9c7c6b38e45d27829b717edb5e69bded25a4ea1ca2a88d6a41afd1871b1",
+    "converter_commit": "e21cdc11a0461d8b0cbd28cc356d993bf6be7282"
+  },
+  "local_dir_name": "granite-4.2-30b-q8_0-run1",
+  "schema": "weaver-train/tree-manifest/v1",
+  "created_at": "2026-12-12T17:58:29+00:00",
+  "tree_hash": "4022bccb793a5afd78b4b7f6e1d90fe880594dfab146f6b32b660fb9a82f6bc5",
+  "total_bytes": 31112133339
+}
