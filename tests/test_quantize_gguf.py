@@ -150,6 +150,24 @@ def test_signature_failure_stops_and_is_recorded(tmp_path, monkeypatch):
         qg.verify_signature(cfg, tmp_path, model, tmp_path / "sig.log")
 
 
+def test_signature_result_records_the_command_without_box_paths(tmp_path, monkeypatch):
+    cfg = qg.load_config()
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "model.sig").write_text("{}")
+
+    class Proc:
+        returncode = 0
+        stdout = "Verification succeeded\n"
+
+    monkeypatch.setattr(qg, "run", lambda *a, **k: Proc())
+    result = qg.verify_signature(cfg, tmp_path, model, tmp_path / "sig.log")
+    assert result["command"] == ["<signing-python>"] + [str(c) for c in qg.signature_command(cfg, tmp_path)[1:]]
+    assert result["command"][1:5] == ["-m", "model_signing", "verify", "sigstore"]
+    assert not any(c.startswith("/") for c in result["command"])
+    mf.validate_derived_record(derived_record(steps={"signature": result}))
+
+
 def test_signer_is_trusted_only_for_the_pinned_revision(tmp_path, monkeypatch):
     cfg = qg.load_config()
     monkeypatch.setattr(qg, "run", lambda *a, **k: pytest.fail("the verifier must not run"))
@@ -474,3 +492,48 @@ def test_agree_and_seal_commands(command_world, monkeypatch, tmp_path):
     assert mf.verify_tree(sealed, run_dir) == []
     assert qg.load_record(run_dir)["status"] == "completed"
     assert not os.access(run_dir / qg.RECORD, os.W_OK)
+
+
+def test_convert_defaults_to_the_derived_store(command_world, monkeypatch, tmp_path):
+    cfg, run_dir, ns = command_world
+    store = tmp_path / "store"
+    store.mkdir()
+    monkeypatch.setenv("WEAVER_TRAIN_DERIVED_STORE", str(store))
+    assert qg.cmd_convert(cfg, ns(out=None)) == 0
+    (made,) = store.iterdir()
+    assert made.name.startswith(f"{cfg['name']}-") and qg.load_record(made)["status"] == "started"
+
+
+def test_cross_without_disk_space_leaves_the_run_sealable(command_world, monkeypatch, tmp_path):
+    cfg, run_dir, ns = command_world
+    assert qg.cmd_convert(cfg, ns(out=str(run_dir))) == 0
+    before = qg.load_record(run_dir)
+    monkeypatch.setattr(qg.shutil, "disk_usage", lambda p: shutil._ntuple_diskusage(10, 9, 1))
+    with pytest.raises(qg.QuantizeError, match="Q8-CROSS: not started"):
+        qg.cmd_cross(cfg, ns(run=str(run_dir), work=str(tmp_path / "cross")))
+    assert qg.load_record(run_dir) == before and not (tmp_path / "cross").exists()
+
+
+def test_seal_checks_the_manifest_name_before_changing_the_record(command_world, monkeypatch, tmp_path):
+    cfg, run_dir, ns = command_world
+    assert qg.cmd_convert(cfg, ns(out=str(run_dir))) == 0
+    assert qg.cmd_check(cfg, ns(run=str(run_dir), workers=2)) == 0
+    record = qg.load_record(run_dir)
+    record["steps"]["agreement"] = {"status": "completed"}  # stand-in; agree is a GPU test
+    qg.save_record(run_dir, record)
+    monkeypatch.setattr(qg, "REPO", tmp_path / "repo")
+    taken = tmp_path / "repo" / "manifests" / "derived" / f"{cfg['name']}.json"
+    taken.parent.mkdir(parents=True)
+    taken.write_text("{}")
+    with pytest.raises(qg.QuantizeError, match="exists"):
+        qg.cmd_seal(cfg, ns(run=str(run_dir)))
+    assert qg.load_record(run_dir)["status"] == "started"
+    # A seal that stopped after saving the record finishes on a second call.
+    taken.unlink()
+    record = qg.load_record(run_dir)
+    record.update(status="completed", completed_at=qg.now())
+    qg.save_record(run_dir, record)
+    assert qg.cmd_seal(cfg, ns(run=str(run_dir))) == 0
+    assert mf.verify_tree(mf.load_tree(taken), run_dir) == []
+    with pytest.raises(qg.QuantizeError):
+        qg.cmd_seal(cfg, ns(run=str(run_dir)))

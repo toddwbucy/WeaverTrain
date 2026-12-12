@@ -251,6 +251,7 @@ def verify_signature(cfg: dict, root: Path, model_dir: Path, log: Path) -> dict:
     cmd = signature_command(cfg, root)
     proc = run(cmd, cwd=model_dir, env=cpu_env(), log=log, check=False)
     result = {"tool": cfg["signing"]["package"], "extra_packages": cfg["signing"]["extra_packages"],
+              "command": ["<signing-python>", *[str(c) for c in cmd[1:]]],
               "repository": sign["repository"], "revision": sign["revision"],
               "identity": cfg["signing"]["identity"],
               "identity_provider": cfg["signing"]["identity_provider"],
@@ -367,6 +368,7 @@ def step(run_dir: Path, record: dict, name: str):
     """Record a step's start, result and any failure, then re-raise the failure."""
     require(record.get("status") != "failed",
             f"this run has a failed step; it is not retried (start a new run directory)")
+    require(record.get("status") != "completed", "this run is sealed; it takes no further steps")
     require(name not in record["steps"],
             f"step {name} already {record['steps'].get(name, {}).get('status')} in this run; it is not retried")
     entry = {"status": "started", "started_at": now()}
@@ -663,7 +665,9 @@ def cmd_convert(cfg, args) -> int:
     model_dir = Path(args.model_dir) if args.model_dir else (
         env_dir("WEAVER_TRAIN_MODEL_STORE") / mf.load_tree(REPO / "manifests" / "models" /
                                                            f"{cfg['model']}.json").local_dir_name)
-    run_dir = Path(args.out)
+    run_dir = Path(args.out) if args.out else (
+        env_dir("WEAVER_TRAIN_DERIVED_STORE") /
+        f"{cfg['name']}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}")
     require(not run_dir.exists(), f"Q8-CONVERT: run directory exists: {run_dir.name}")
     run_dir.mkdir(parents=True)
     record = new_record(cfg, tool, model_identity(cfg, model_dir))
@@ -750,11 +754,20 @@ def cmd_agree(cfg, args) -> int:
     return 0
 
 
+CROSS_SPACE_FACTOR = 3  # bf16 is about 1.9x the Q8_0 size, the requantized file about 1x
+
+
 def cmd_cross(cfg, args) -> int:
     root, run_dir, record, model_dir = run_context(cfg, args)
     path = gguf_file(record, run_dir)
-    work = Path(args.work)
+    work = Path(args.work) if args.work else env_dir("WEAVER_TRAIN_DERIVED_STORE") / f"{run_dir.name}-cross"
     require(not work.exists(), f"Q8-CROSS: work directory exists: {work.name}")
+    # Q8-CROSS runs only if disk space permits. Checked before the step starts, so a
+    # shortage leaves the run's record unchanged and the run still sealable.
+    need = CROSS_SPACE_FACTOR * path.stat().st_size
+    free = shutil.disk_usage(work.parent).free
+    require(free > need, f"Q8-CROSS: not started: {free} bytes free, {need} needed "
+            "for the bf16 and requantized files; the run's record is unchanged")
     work.mkdir(parents=True)
     p = tool_paths(root)
     with step(run_dir, record, "cross") as entry:
@@ -781,21 +794,24 @@ def cmd_cross(cfg, args) -> int:
 
 def cmd_seal(cfg, args) -> int:
     root, run_dir, record, model_dir = run_context(cfg, args)
-    require(record["status"] == "started" and
+    out = REPO / "manifests" / "derived" / f"{cfg['name']}.json"
+    require(not out.exists(), f"Q8-RECORD: {out.relative_to(REPO)} exists")
+    # "completed" without a derived manifest is a seal that stopped after saving the
+    # record; sealing again finishes it.
+    require(record["status"] in ("started", "completed") and
             all(v.get("status") == "completed" for v in record["steps"].values()),
             "Q8-RECORD: a failed or unfinished step blocks sealing")
     for name in ("signature", "convert", "structure", "load", "agreement"):
         require(record["steps"].get(name, {}).get("status") == "completed", f"Q8-RECORD: step {name} incomplete")
     gguf_file(record, run_dir)
-    record["status"] = "completed"
-    record["completed_at"] = now()
-    save_record(run_dir, record)
+    if record["status"] == "started":
+        record["status"] = "completed"
+        record["completed_at"] = now()
+        save_record(run_dir, record)
     m = mf.build_tree(run_dir, "derived", cfg["name"], source={"engine": cfg["engine"],
                       "input_tree_hash": record["input"]["tree_hash"],
                       "converter_commit": record["converter"]["commit"]},
                       local_dir_name=run_dir.name)
-    out = REPO / "manifests" / "derived" / f"{cfg['name']}.json"
-    require(not out.exists(), f"Q8-RECORD: {out.relative_to(REPO)} exists")
     m.save(out)
     for path in run_dir.rglob("*"):
         path.chmod(path.stat().st_mode & ~0o222)
@@ -809,7 +825,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("toolchain")
     c = sub.add_parser("convert")
-    c.add_argument("--out", required=True)
+    c.add_argument("--out", help="new run directory (default: a new one in WEAVER_TRAIN_DERIVED_STORE)")
     c.add_argument("--model-dir")
     for name in ("check", "agree", "cross", "seal"):
         s = sub.add_parser(name)
@@ -818,7 +834,7 @@ def main(argv: list[str] | None = None) -> int:
         if name == "check":
             s.add_argument("--workers", type=int, default=4)
         if name == "cross":
-            s.add_argument("--work", required=True)
+            s.add_argument("--work", help="new work directory (default: <run>-cross in WEAVER_TRAIN_DERIVED_STORE)")
     a = ap.parse_args(argv)
     cfg = load_config()
     handler = {"toolchain": cmd_toolchain, "convert": cmd_convert, "check": cmd_check,
