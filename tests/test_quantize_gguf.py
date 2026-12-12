@@ -57,7 +57,7 @@ def test_run_records_refuse_the_gguf_engine():
 
 def test_derived_record_refuses_box_paths_and_short_pins():
     with pytest.raises(mf.ManifestError, match="absolute paths"):
-        mf.validate_derived_record(derived_record(steps={"convert": {"log": "/srv/x/convert.log"}}))
+        mf.validate_derived_record(derived_record(steps={"convert": {"log": "/opt/example/convert.log"}}))
     with pytest.raises(mf.ManifestError, match="40-hex"):
         mf.validate_derived_record(derived_record(converter={"repository": "r", "commit": "e21cdc11"}))
 
@@ -107,8 +107,8 @@ def test_converter_warnings_stop_unless_exactly_allowed():
 
 
 def test_failure_text_loses_box_paths():
-    text = 'File "/data/tools/x/venv/lib/site.py", line 3 | open /srv/a/b.gguf: no'
-    assert "/data" not in qg.scrub(text) and "/srv" not in qg.scrub(text)
+    text = 'File "/opt/example/venv/lib/site.py", line 3 | open /var/example/b.gguf: no'
+    assert "/opt" not in qg.scrub(text) and "/var" not in qg.scrub(text)
     assert qg.scrub("<model> --outfile x.gguf") == "<model> --outfile x.gguf"
     assert qg.scrub("see https://example.com/a/b") == "see https://example.com/a/b"
     record = derived_record(steps={"convert": {"error": qg.scrub(text)}})
