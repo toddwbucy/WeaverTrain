@@ -9,6 +9,9 @@ Two formats live here:
 * **Run record** -- one per training run or benchmark repetition: model hash,
   snapshot hash, seed, sampler config, precision, commit, engine. ``engine`` is always
   ``"python-hf"``; these records form a separate tuple from any WeaverTools run.
+* **Derived record** -- one per GGUF artifact made from a reference tree (the Q8_0
+  model, later the LoRA exports). Its engine is ``"llama-cpp-gguf"``, never
+  ``"python-hf"``: results from the two engines are never pooled.
 
 Both are JSON. Neither embeds absolute paths, since manifests are committed to a
 public repository; files are listed relative to the tree root.
@@ -35,6 +38,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ENGINE = "python-hf"
+GGUF_ENGINE = "llama-cpp-gguf"
+DERIVED_SCHEMA = "weaver-train/derived-record/v1"
+DERIVED_KINDS = ("gguf-model", "gguf-lora")
 TREE_SCHEMA = "weaver-train/tree-manifest/v1"
 RUN_SCHEMA = "weaver-train/run-record/v1"
 PRECISIONS = ("bf16",)
@@ -108,7 +114,7 @@ class FileEntry:
 
 @dataclass
 class TreeManifest:
-    kind: str  # "model" | "snapshot"
+    kind: str  # "model" | "snapshot" | "derived"
     name: str
     files: list[FileEntry]
     source: dict = field(default_factory=dict)  # e.g. {"repo_id": ..., "revision": ...}
@@ -290,6 +296,43 @@ def run_template() -> dict:
     return asdict(rec)
 
 
+# ------------------------------------------------------------------- derived records
+
+
+def _is_hex(value, length: int) -> bool:
+    return isinstance(value, str) and len(value) == length and all(c in "0123456789abcdef" for c in value)
+
+
+def _absolute_paths(value, where: str = "") -> list[str]:
+    """Every string in a record that looks like an absolute POSIX path."""
+    if isinstance(value, dict):
+        return [p for k, v in value.items() for p in _absolute_paths(v, f"{where}.{k}")]
+    if isinstance(value, list):
+        return [p for i, v in enumerate(value) for p in _absolute_paths(v, f"{where}[{i}]")]
+    if isinstance(value, str) and value.startswith("/"):
+        return [where or "."]
+    return []
+
+
+def validate_derived_record(record: dict) -> None:
+    """Refuse a derived (GGUF) record that could be pooled, misread or leak a box path."""
+    if record.get("schema") != DERIVED_SCHEMA:
+        raise ManifestError(f"unknown derived record schema {record.get('schema')!r}")
+    if record.get("engine") != GGUF_ENGINE:
+        raise ManifestError(f"derived records use engine {GGUF_ENGINE!r}, got {record.get('engine')!r}")
+    if record.get("kind") not in DERIVED_KINDS:
+        raise ManifestError(f"kind must be one of {DERIVED_KINDS}, got {record.get('kind')!r}")
+    source = record.get("input") or {}
+    if not source.get("name") or not _is_hex(source.get("tree_hash"), 64):
+        raise ManifestError("input.name and a 64-hex input.tree_hash are required")
+    tool = record.get("converter") or {}
+    if not tool.get("repository") or not _is_hex(tool.get("commit"), 40):
+        raise ManifestError("converter.repository and a 40-hex converter.commit are required")
+    leaks = _absolute_paths(record)
+    if leaks:
+        raise ManifestError(f"absolute paths in derived record: {', '.join(leaks[:5])}")
+
+
 # ------------------------------------------------------------------------------ CLI
 
 
@@ -298,7 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="hash a tree and write its manifest")
     b.add_argument("root")
-    b.add_argument("--kind", required=True, choices=["model", "snapshot"])
+    b.add_argument("--kind", required=True, choices=["model", "snapshot", "derived"])
     b.add_argument("--name", required=True)
     b.add_argument("--out")
     v = sub.add_parser("verify", help="full sha256 check of a tree against a manifest")

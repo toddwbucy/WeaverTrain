@@ -1,0 +1,406 @@
+"""Q8 step one: the GGUF producer, its checks and the llama-cpp-gguf record.
+
+Unit tests need nothing beyond the training environment. The integration tests run
+the real pinned converter and llama-server on a tiny random Granite that carries the
+reference tokenizer files, so they also prove that the pinned converter recognises
+Granite 4.2's tokenizer. They are skipped, with the reason, when the toolchain
+(WEAVER_TRAIN_GGUF_TOOLCHAIN) or the reference tokenizer files are absent.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import gguf_check as gc
+import quantize_gguf as qg
+from weaver_train import manifest as mf
+
+ROPE = "WARNING:hf-to-gguf:Unknown RoPE type: default"
+TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json",
+                   "vocab.json", "merges.txt", "chat_template.jinja")
+
+
+def derived_record(**changes) -> dict:
+    record = {"schema": mf.DERIVED_SCHEMA, "engine": mf.GGUF_ENGINE, "kind": "gguf-model",
+              "input": {"name": "granite-4.2-30b", "tree_hash": "a" * 64},
+              "converter": {"repository": "https://github.com/ggml-org/llama.cpp", "commit": "b" * 40},
+              "steps": {"convert": {"output": {"file": "x.gguf"}}}}
+    record.update(changes)
+    return record
+
+
+# ----------------------------------------------------------------- engine label
+
+
+def test_derived_record_uses_the_gguf_engine_only():
+    mf.validate_derived_record(derived_record())
+    with pytest.raises(mf.ManifestError, match="llama-cpp-gguf"):
+        mf.validate_derived_record(derived_record(engine=mf.ENGINE))
+
+
+def test_run_records_refuse_the_gguf_engine():
+    rec = mf.RunRecord(kind="bench", model={"name": "m", "tree_hash": "a" * 64}, seed=0,
+                       snapshot={"name": "s", "tree_hash": "b" * 64}, engine=mf.GGUF_ENGINE)
+    with pytest.raises(mf.ManifestError, match="python-hf"):
+        rec.validate()
+
+
+def test_derived_record_refuses_box_paths_and_short_pins():
+    with pytest.raises(mf.ManifestError, match="absolute paths"):
+        mf.validate_derived_record(derived_record(steps={"convert": {"log": "/srv/x/convert.log"}}))
+    with pytest.raises(mf.ManifestError, match="40-hex"):
+        mf.validate_derived_record(derived_record(converter={"repository": "r", "commit": "e21cdc11"}))
+
+
+def test_config_pins_the_spu_commit_and_keeps_open_items_open():
+    cfg = qg.load_config()
+    assert cfg["engine"] == mf.GGUF_ENGINE
+    assert cfg["converter"]["commit"] == "e21cdc11a0461d8b0cbd28cc356d993bf6be7282"
+    assert cfg["converter"]["outtype"] == "q8_0"
+    assert cfg["spu"]["llama_cpp_rs_at_2026_11_08"].startswith("ecce255b")
+    assert cfg["spu"]["llama_cpp_rs_at_handoff"].startswith("bebe55d6")
+    # Open operator rulings: nothing is exempt and no identity is pinned yet.
+    assert cfg["converter"]["allowed_warnings"] == []
+    assert cfg["signing"]["identity"] == ""
+    assert cfg["signing"]["extra_packages"] == []
+
+
+# ----------------------------------------------------------------- stop rules
+
+
+def test_converter_warnings_stop_unless_exactly_allowed():
+    log = ("INFO:hf-to-gguf:Loading model\n"
+           f"{ROPE}\n"
+           "Writing:  10%|#  | 1G/10G\rWriting: 100%|###| 10G/10G\n"
+           "WARNING:gguf.vocab:something else\n")
+    assert qg.stopping_lines(log, []) == [ROPE, "WARNING:gguf.vocab:something else"]
+    assert qg.stopping_lines(log, [ROPE]) == ["WARNING:gguf.vocab:something else"]
+    assert qg.stopping_lines(log, [ROPE + " "]) == [ROPE, "WARNING:gguf.vocab:something else"]
+    assert qg.stopping_lines("Traceback (most recent call last):\nERROR:x:y\n", []) == [
+        "Traceback (most recent call last):", "ERROR:x:y"]
+    py = ("/v/lib/torch/serialization.py:12: UserWarning: something\n"
+          "x.py:3: RuntimeWarning: overflow encountered\nValueError: bad\n"
+          "INFO:hf-to-gguf:blk.0.attn_q.weight, torch.bfloat16 --> Q8_0\n")
+    assert len(qg.stopping_lines(py, [])) == 3
+
+
+def test_failure_text_loses_box_paths():
+    text = 'File "/data/tools/x/venv/lib/site.py", line 3 | open /srv/a/b.gguf: no'
+    assert "/data" not in qg.scrub(text) and "/srv" not in qg.scrub(text)
+    assert qg.scrub("<model> --outfile x.gguf") == "<model> --outfile x.gguf"
+    record = derived_record(steps={"convert": {"error": qg.scrub(text)}})
+    mf.validate_derived_record(record)
+
+
+def test_signature_step_refuses_without_a_pinned_identity(tmp_path):
+    cfg = qg.load_config()
+    with pytest.raises(qg.QuantizeError, match="no signer identity"):
+        qg.signature_command(cfg, tmp_path)
+
+
+def test_signature_failure_stops_and_is_recorded(tmp_path, monkeypatch):
+    cfg = qg.load_config()
+    cfg["signing"]["identity"] = "someone@example.com"
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "model.sig").write_text("{}")
+    cmd = qg.signature_command(cfg, tmp_path)
+    assert cmd[-5:] == ["--identity", "someone@example.com", "--identity_provider",
+                        cfg["signing"]["identity_provider"], "."]
+    assert cmd.count("--ignore-paths") == len(cfg["signing"]["ignore_paths"])
+
+    class Proc:
+        returncode = 1
+        stdout = "Signature verification failed: identity mismatch\n"
+
+    monkeypatch.setattr(qg, "run", lambda *a, **k: Proc())
+    with pytest.raises(qg.QuantizeError, match="did not verify.*identity mismatch"):
+        qg.verify_signature(cfg, tmp_path, model, tmp_path / "sig.log")
+
+
+# ----------------------------------------------------------------- checker units
+
+
+def test_template_comes_from_either_reference_source(tmp_path):
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": "T"}))
+    import hashlib
+
+    assert qg.reference_template_sha256(tmp_path) == hashlib.sha256(b"T").hexdigest()
+    (tmp_path / "tokenizer_config.json").write_text("{}")
+    assert qg.reference_template_sha256(tmp_path) is None
+
+
+def test_safetensors_reader_widens_bf16_exactly(tmp_path):
+    import torch
+    from safetensors.torch import save_file
+
+    t = torch.randn(8, 64).to(torch.bfloat16)
+    save_file({"w": t}, str(tmp_path / "model.safetensors"))
+    ref = gc.reference_index(tmp_path)
+    got = gc.read_reference(ref["w"])
+    assert got.dtype == np.float32 and np.array_equal(got, t.float().numpy())
+
+
+def test_permute_interleaves_rotary_halves():
+    w = np.arange(8, dtype=np.float32).reshape(8, 1)  # two heads of four rows
+    assert gc.permute(w, 2).reshape(-1).tolist() == [0, 2, 1, 3, 4, 6, 5, 7]
+
+
+def test_name_table_covers_every_granite_weight():
+    names = gc.expected_names(64)
+    assert len(names) == 64 * 9 + 3 == 579
+    assert len(set(names.values())) == len(names)
+
+
+def reference_q8_0(x: np.ndarray) -> np.ndarray:
+    """ggml's reference Q8_0 (ggml-quants.c), written here for the test."""
+    blocks = x.astype(np.float32).reshape(-1, 32)
+    d = np.abs(blocks).max(axis=1, keepdims=True) / np.float32(127)
+    inv = np.where(d == 0, 0, 1 / np.where(d == 0, 1, d))
+    v = blocks * inv
+    q = np.sign(v) * np.floor(np.abs(v) + 0.5)
+    return np.concatenate([d.astype(np.float16).view(np.uint8), q.astype(np.int8).view(np.uint8)], axis=1)
+
+
+def test_q8_0_bound_accepts_a_correct_quantization_and_finds_faults():
+    rng = np.random.default_rng(0)
+    x = (rng.standard_normal((16, 64)) * 0.02).astype(np.float32)
+    x[0, :32] = 0  # an all-zero block
+    raw = reference_q8_0(x).reshape(-1)
+    assert gc.q8_0_bound(x, raw)["ok"]
+
+    value = raw.copy().reshape(-1, 34)
+    value[3, 10] = np.uint8((int(value[3, 10]) + 3) % 256)
+    assert gc.q8_0_bound(x, value.reshape(-1))["bad_values"] >= 1
+
+    scale = raw.copy().reshape(-1, 34)
+    scale[5, :2] = np.array([np.float16(1.0)]).view(np.uint8)
+    result = gc.q8_0_bound(x, scale.reshape(-1))
+    assert not result["ok"] and result["bad_scales"] == 1
+
+    assert not gc.q8_0_bound(x[:8], raw)["ok"]  # block count differs
+
+
+def test_metadata_floats_compare_at_float32():
+    expected = {"granite.attention.scale": 0.0078125, "granite.rope.freq_base": 50000000.0,
+                "general.architecture": "granite"}
+    fields = {"granite.attention.scale": float(np.float32(0.0078125)),
+              "granite.rope.freq_base": float(np.float32(5e7)), "general.architecture": "granite"}
+    assert qg.metadata_problems(expected, fields) == []
+    assert qg.metadata_problems({"granite.residual_scale": 1.0}, {"granite.residual_scale": 0.5})
+
+
+def test_agreement_rows():
+    load = {"rows": [{"prompt": "p", "tokens": [5, 6, 7],
+                      "top": [[[5, -0.1], [9, -2]], [[6, -0.1], [1, -3]], [[7, -0.2], [8, -1]]]}]}
+    rows = qg.agreement_rows(load, [[[5, 9], [6, 2], [8, 7]]], [[5, 6, 8]], 2)
+    (row,) = rows
+    assert row["top1_agreement"] == pytest.approx(2 / 3)
+    assert row["top5_overlap"] == pytest.approx((1 + 0.5 + 1) / 3)
+    assert row["first_divergence_teacher_forced"] == 2
+    assert row["first_divergence_free_greedy"] == 2
+
+
+# ----------------------------------------------------------------- integration
+
+
+def toolchain_root() -> Path:
+    root = os.environ.get("WEAVER_TRAIN_GGUF_TOOLCHAIN")
+    if not root or not (Path(root) / "toolchain.json").is_file():
+        pytest.skip("no Q8 toolchain (WEAVER_TRAIN_GGUF_TOOLCHAIN); run quantize_gguf.py toolchain")
+    return Path(root)
+
+
+def reference_tokenizer_dir() -> Path:
+    cfg = qg.load_config()
+    m = mf.load_tree(qg.REPO / "manifests" / "models" / f"{cfg['model']}.json")
+    store = os.environ.get("WEAVER_TRAIN_MODEL_STORE")
+    path = Path(store) / m.local_dir_name if store else None
+    if path is None or not all((path / f).is_file() for f in TOKENIZER_FILES + ("config.json",)):
+        pytest.skip("reference tokenizer files are not in WEAVER_TRAIN_MODEL_STORE")
+    want = {f.path: f.sha256 for f in m.files}
+    for name in TOKENIZER_FILES + ("config.json",):
+        assert mf.sha256_file(path / name) == want[name], name
+    return path
+
+
+@pytest.fixture(scope="module")
+def tool():
+    root = toolchain_root()
+    return root, qg.verify_toolchain(qg.load_config(), root)
+
+
+@pytest.fixture(scope="module")
+def tiny_granite_gguf(tmp_path_factory, tool):
+    """A tiny random Granite with the reference tokenizer, converted to Q8_0 once."""
+    import torch
+    from transformers import GraniteConfig, GraniteForCausalLM
+
+    root, _ = tool
+    source = reference_tokenizer_dir()
+    ref_config = json.loads((source / "config.json").read_text())
+    work = tmp_path_factory.mktemp("tiny-granite-q8")
+    model_dir = work / "model"
+    model_dir.mkdir()
+    for name in TOKENIZER_FILES:
+        shutil.copyfile(source / name, model_dir / name)
+    config = GraniteConfig(
+        vocab_size=ref_config["vocab_size"], hidden_size=64, intermediate_size=128,
+        num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
+        max_position_embeddings=4096, tie_word_embeddings=False,
+        attention_multiplier=0.25, embedding_multiplier=1.0, residual_multiplier=1.0, logits_scaling=1.0,
+        rms_norm_eps=ref_config["rms_norm_eps"],
+        bos_token_id=ref_config["bos_token_id"], eos_token_id=ref_config["eos_token_id"],
+        pad_token_id=ref_config["pad_token_id"])
+    torch.manual_seed(0)
+    GraniteForCausalLM(config).to(torch.bfloat16).save_pretrained(model_dir)
+    manifest_path = work / "tiny.manifest.json"
+    mf.build_tree(model_dir, "model", "tiny-granite-ibm-tokenizer").save(manifest_path)
+    cfg = qg.load_config()
+    out = work / "tiny-q8_0.gguf"
+    conversion = qg.run_converter(cfg, root, model_dir, out, "q8_0", work / "convert.log")
+    return {"root": root, "model_dir": model_dir, "manifest": manifest_path, "gguf": out,
+            "conversion": conversion, "work": work, "cfg": cfg}
+
+
+def test_pinned_converter_converts_granite_with_the_reference_tokenizer(tiny_granite_gguf):
+    c = tiny_granite_gguf["conversion"]
+    assert c["returncode"] == 0, c
+    assert c["output"]["size"] > 0
+    # The only stopping line is the RoPE warning that awaits the operator's ruling.
+    assert c["stopping_lines"] == [ROPE]
+
+
+def test_exact_exemption_clears_only_the_rope_line(tiny_granite_gguf):
+    t = tiny_granite_gguf
+    cfg = json.loads(json.dumps(t["cfg"]))
+    cfg["converter"]["allowed_warnings"] = [ROPE]
+    out = t["work"] / "tiny-q8_0-allowed.gguf"
+    c = qg.run_converter(cfg, t["root"], t["model_dir"], out, "q8_0", t["work"] / "convert-allowed.log")
+    assert c["returncode"] == 0 and c["stopping_lines"] == [] and c["allowed_seen"] == [ROPE]
+    assert c["output"]["sha256"] == t["conversion"]["output"]["sha256"]  # deterministic
+
+
+def test_tensor_and_metadata_check_passes(tiny_granite_gguf):
+    t = tiny_granite_gguf
+    result = qg.run_gguf_check(t["root"], t["gguf"], t["model_dir"], t["work"] / "check.json")
+    assert result["ok"], result["problems"]
+    assert result["checked"] == result["gguf_tensors"] == result["reference_tensors"] == 2 * 9 + 3
+    assert set(result["types"]) == {"Q8_0", "F32"}
+    assert all(r["bytes_equal"] and r["bound"]["ok"] for r in result["rows"] if r["type"] == "Q8_0")
+    assert qg.check_structure(t["cfg"], result, t["model_dir"], pins=False) == []
+    ids = {k: result["metadata"][k] for k in qg.pinned_ids(t["cfg"])}
+    assert ids == qg.pinned_ids(t["cfg"])  # same tokenizer files, same IDs as the 30B pins
+
+
+def test_tensor_check_finds_a_changed_byte(tiny_granite_gguf):
+    t = tiny_granite_gguf
+    bad = t["work"] / "tampered.gguf"
+    shutil.copyfile(t["gguf"], bad)
+    data = bytearray(bad.read_bytes())
+    data[-200] ^= 0x01
+    bad.write_bytes(bytes(data))
+    result = qg.run_gguf_check(t["root"], bad, t["model_dir"], t["work"] / "check-tampered.json")
+    assert not result["ok"]
+    assert any("tensor check failed" in p for p in result["problems"])
+
+
+def test_cpu_load_and_greedy_generation(tiny_granite_gguf):
+    t = tiny_granite_gguf
+    cfg = json.loads(json.dumps(t["cfg"]))
+    cfg["load"]["n_predict"] = 8
+    result = qg.load_check(cfg, t["root"], t["gguf"], t["model_dir"], t["work"] / "server.log")
+    assert result["ok"], result["problems"]
+    for row in result["rows"]:
+        assert row["tokenizer_parity"]
+        assert 1 <= len(row["tokens"]) <= 8 and len(row["top"]) == len(row["tokens"])
+    (t["work"] / "load.json").write_text(json.dumps(result))
+
+
+@pytest.mark.gpu
+def test_agreement_with_python_hf(tiny_granite_gguf):
+    t = tiny_granite_gguf
+    cfg = json.loads(json.dumps(t["cfg"]))
+    cfg["load"]["n_predict"] = 8
+    load = qg.load_check(cfg, t["root"], t["gguf"], t["model_dir"], t["work"] / "server-agree.log")
+    tops, greedy, info = qg.hf_reference(t["model_dir"], t["manifest"], load, 5)
+    rows = qg.agreement_rows(load, tops, greedy, 5)
+    assert info["engine"] == mf.ENGINE and len(rows) == len(cfg["load"]["prompts"])
+    for row in rows:
+        assert row["positions"] == len(load["rows"][rows.index(row)]["tokens"])
+        assert 0.0 <= row["top5_overlap"] <= 1.0
+
+
+@pytest.fixture
+def command_world(tiny_granite_gguf, tmp_path, monkeypatch):
+    """The real commands on the tiny model. Only the clean-commit, signature and 30B
+    manifest lookups are replaced; the converter, checker and server are real."""
+    import argparse
+
+    t = tiny_granite_gguf
+    cfg = json.loads(json.dumps(t["cfg"]))
+    cfg.update(name="tiny-granite-q8_0", _sha256="c" * 64)
+    cfg["converter"]["allowed_warnings"] = [ROPE]
+    cfg["expect"]["tensors"] = 2 * 9 + 3
+    cfg["load"]["n_predict"] = 8
+    commit = {"rev": "d" * 40, "dirty": False}
+    tiny = mf.load_tree(t["manifest"])
+    monkeypatch.setenv("WEAVER_TRAIN_GGUF_TOOLCHAIN", str(t["root"]))
+    monkeypatch.setattr(qg, "clean_commit", lambda: commit)
+    monkeypatch.setattr(qg, "verify_signature", lambda *a: {"verified": True, "identity": "test"})
+    monkeypatch.setattr(qg, "model_identity", lambda c, d: {
+        "name": tiny.name, "tree_hash": mf.require_tree(tiny, d), "manifest_sha256": "e" * 64})
+    run_dir = tmp_path / "run"
+    ns = lambda **k: argparse.Namespace(model_dir=str(t["model_dir"]), **k)  # noqa: E731
+    return cfg, run_dir, ns
+
+
+def test_convert_and_check_commands_keep_a_valid_record(command_world):
+    cfg, run_dir, ns = command_world
+    assert qg.cmd_convert(cfg, ns(out=str(run_dir))) == 0
+    assert qg.cmd_check(cfg, ns(run=str(run_dir), workers=2)) == 0
+    record = qg.load_record(run_dir)
+    assert record["engine"] == mf.GGUF_ENGINE and record["status"] == "started"
+    assert {k for k, v in record["steps"].items() if v["status"] == "completed"} == {
+        "signature", "convert", "input_after_convert", "structure", "load", "input_after_check"}
+    assert record["steps"]["convert"]["allowed_seen"] == [ROPE]
+    assert record["converter"]["commit"] == cfg["converter"]["commit"]
+    with pytest.raises(qg.QuantizeError, match="already completed.*not retried"):
+        qg.cmd_check(cfg, ns(run=str(run_dir), workers=2))
+
+
+def test_converter_warning_stops_the_convert_command(command_world):
+    cfg, run_dir, ns = command_world
+    cfg["converter"]["allowed_warnings"] = []
+    with pytest.raises(qg.QuantizeError, match="Unknown RoPE type"):
+        qg.cmd_convert(cfg, ns(out=str(run_dir)))
+    record = qg.load_record(run_dir)
+    assert record["status"] == "failed" and record["steps"]["convert"]["status"] == "failed"
+    # A failed run is never retried or sealed.
+    with pytest.raises(qg.QuantizeError, match="failed step"):
+        qg.cmd_check(cfg, ns(run=str(run_dir), workers=2))
+    with pytest.raises(qg.QuantizeError, match="failed step"):
+        qg.step(run_dir, record, "structure").__enter__()
+
+
+@pytest.mark.gpu
+def test_agree_and_seal_commands(command_world, monkeypatch, tmp_path):
+    cfg, run_dir, ns = command_world
+    assert qg.cmd_convert(cfg, ns(out=str(run_dir))) == 0
+    assert qg.cmd_check(cfg, ns(run=str(run_dir), workers=2)) == 0
+    tiny_manifest = Path(ns().model_dir).parent / "tiny.manifest.json"
+    monkeypatch.setattr(qg, "REPO", tmp_path / "repo")
+    (tmp_path / "repo" / "manifests" / "models").mkdir(parents=True)
+    shutil.copyfile(tiny_manifest, tmp_path / "repo" / "manifests" / "models" / f"{cfg['model']}.json")
+    assert qg.cmd_agree(cfg, ns(run=str(run_dir))) == 0
+    assert qg.cmd_seal(cfg, ns(run=str(run_dir))) == 0
+    sealed = mf.load_tree(tmp_path / "repo" / "manifests" / "derived" / f"{cfg['name']}.json")
+    assert mf.verify_tree(sealed, run_dir) == []
+    assert qg.load_record(run_dir)["status"] == "completed"
+    assert not os.access(run_dir / qg.RECORD, os.W_OK)
