@@ -94,8 +94,17 @@ def test_failure_text_loses_box_paths():
     text = 'File "/data/tools/x/venv/lib/site.py", line 3 | open /srv/a/b.gguf: no'
     assert "/data" not in qg.scrub(text) and "/srv" not in qg.scrub(text)
     assert qg.scrub("<model> --outfile x.gguf") == "<model> --outfile x.gguf"
+    assert qg.scrub("see https://example.com/a/b") == "see https://example.com/a/b"
     record = derived_record(steps={"convert": {"error": qg.scrub(text)}})
     mf.validate_derived_record(record)
+
+
+def test_subprocesses_inherit_no_stray_variables(monkeypatch):
+    monkeypatch.setenv("HF_HUB_ENABLE_HF_TRANSFER", "1")
+    monkeypatch.setenv("PYTHONPATH", "/somewhere")
+    env = qg.cpu_env()
+    assert "HF_HUB_ENABLE_HF_TRANSFER" not in env and "PYTHONPATH" not in env
+    assert env["CUDA_VISIBLE_DEVICES"] == "" and "PATH" in env
 
 
 def test_signature_step_refuses_without_a_pinned_identity(tmp_path):
@@ -264,7 +273,11 @@ def tiny_granite_gguf(tmp_path_factory, tool):
     mf.build_tree(model_dir, "model", "tiny-granite-ibm-tokenizer").save(manifest_path)
     cfg = qg.load_config()
     out = work / "tiny-q8_0.gguf"
-    conversion = qg.run_converter(cfg, root, model_dir, out, "q8_0", work / "convert.log")
+    os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"  # a stray variable must not reach the converter
+    try:
+        conversion = qg.run_converter(cfg, root, model_dir, out, "q8_0", work / "convert.log")
+    finally:
+        os.environ.pop("HF_HUB_ENABLE_HF_TRANSFER", None)
     return {"root": root, "model_dir": model_dir, "manifest": manifest_path, "gguf": out,
             "conversion": conversion, "work": work, "cfg": cfg}
 

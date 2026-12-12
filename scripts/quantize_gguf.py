@@ -55,7 +55,7 @@ class QuantizeError(Exception):
     """A Q8 step-one rule failed. The procedure stops."""
 
 
-ABSOLUTE_PATH = re.compile(r"(?<![\w.<])/[^\s:'\"|,)]+")
+ABSOLUTE_PATH = re.compile(r"(?<![\w.<:/])/[^\s:'\"|,)]+")
 
 
 def scrub(text: str) -> str:
@@ -98,10 +98,17 @@ def run(cmd: list, *, cwd=None, env=None, log: Path | None = None, check=True) -
     return proc
 
 
+SUBPROCESS_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "UV_CACHE_DIR")
+
+
 def cpu_env() -> dict:
-    """The subprocess environment: no GPU visible, no local gguf override."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("NO_LOCAL_GGUF", "PYTHONPATH"))}
-    env["CUDA_VISIBLE_DEVICES"] = ""
+    """A minimal, explicit subprocess environment, with no GPU visible.
+
+    Nothing else is inherited, so a variable set elsewhere in the process (for example
+    by a download tool) cannot change or add warnings to the converter's output.
+    """
+    env = {k: os.environ[k] for k in SUBPROCESS_ENV if k in os.environ}
+    env.update(CUDA_VISIBLE_DEVICES="", HF_HUB_OFFLINE="1", PYTHONNOUSERSITE="1")
     return env
 
 
