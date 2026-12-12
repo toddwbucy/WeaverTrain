@@ -43,12 +43,11 @@ Rulings made after the brief, on 2026-12-12:
 - **Signing packages (Planner).** The signing environment adds `certifi==2026.11.20` and `pyOpenSSL==26.5.1`.
   The reason: `model-signing` 1.1.1 imports both packages without declaring them, and without them the verification stops at import.
   The toolchain is rebuilt in a new directory at run time.
+- **Signer identity (operator, 13:17 UTC).** The chain trusts `Granite-sign@ibm.com` with the issuer `https://sigstore.verify.ibm.com/oauth2`, only for `ibm-granite/granite-4.2-30b` at revision `9e668ce1c538387ef24d3644e9b0606647762636`.
+  It refuses any other signer.
+  This is the identity in this revision's certificate. IBM's signing page names `granite.preview@ibm.com`, but that identity does not verify this `model.sig`.
 
-Open items:
-- **OPEN: signer identity.** IBM's signing page names `granite.preview@ibm.com` for Granite 4.2 and earlier.
-  The certificate in this revision's `model.sig` names `Granite-sign@ibm.com`. Both use the issuer `https://sigstore.verify.ibm.com/oauth2`.
-  A diagnostic run verified the signature as `Granite-sign@ibm.com`. The same run did not verify it as `granite.preview@ibm.com`.
-  No identity is pinned until the operator picks. Until then, the signature step stops.
+All the open items of this entry are now ruled.
 
 ## 2026-11-07: finish Granite R1 and park R2 until the loop cutover
 

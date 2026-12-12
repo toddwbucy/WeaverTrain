@@ -35,14 +35,17 @@ cmake_flags = ["-DGGML_CUDA=OFF", "-DGGML_NATIVE=ON", "-DLLAMA_CURL=OFF",
 targets = ["llama-server", "llama-quantize", "llama-cli"]
 
 [signing]
-# Q8-SIGN. OPEN: identity stays empty until the operator picks (docs/decisions.md).
+# Q8-SIGN. Operator ruling of 2026-12-12 (docs/decisions.md): trust only this identity and
+# issuer, and only for this repository at this revision. Any other signer is refused.
 # IBM's page names granite.preview@ibm.com; this revision's certificate names
-# Granite-sign@ibm.com.
+# Granite-sign@ibm.com, and only that identity verifies.
 package = "model-signing==1.1.1"
 # model-signing 1.1.1 imports certifi and pyOpenSSL without declaring them, so verification
 # stops at import without them. Added by ruling of 2026-12-12 (docs/decisions.md).
 extra_packages = ["certifi==2026.11.20", "pyOpenSSL==26.5.1"]
-identity = ""
+repository = "ibm-granite/granite-4.2-30b"
+revision = "9e668ce1c538387ef24d3644e9b0606647762636"
+identity = "Granite-sign@ibm.com"
 identity_provider = "https://sigstore.verify.ibm.com/oauth2"
 ignore_paths = [".git", ".gitattributes", ".cache"]
 

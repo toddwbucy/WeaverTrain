@@ -232,11 +232,26 @@ def signature_command(cfg: dict, root: Path) -> list:
     return cmd + ["--identity", sign["identity"], "--identity_provider", sign["identity_provider"], "."]
 
 
+def model_source(cfg: dict) -> dict:
+    """The reference tree's repository and revision, from its committed manifest."""
+    return mf.load_tree(REPO / "manifests" / "models" / f"{cfg['model']}.json").source
+
+
 def verify_signature(cfg: dict, root: Path, model_dir: Path, log: Path) -> dict:
-    """Q8-SIGN: model-signing against the pinned IBM identity. Stops on any failure."""
+    """Q8-SIGN: model-signing against the pinned IBM identity. Stops on any failure.
+
+    The identity is trusted only for the pinned repository and revision.
+    """
+    sign = cfg["signing"]
+    source = model_source(cfg)
+    require(source.get("repo_id") == sign.get("repository") and
+            source.get("revision") == sign.get("revision"),
+            f"Q8-SIGN: the signer is pinned for {sign.get('repository')}@{sign.get('revision')}, "
+            f"not {source.get('repo_id')}@{source.get('revision')}")
     cmd = signature_command(cfg, root)
     proc = run(cmd, cwd=model_dir, env=cpu_env(), log=log, check=False)
     result = {"tool": cfg["signing"]["package"], "extra_packages": cfg["signing"]["extra_packages"],
+              "repository": sign["repository"], "revision": sign["revision"],
               "identity": cfg["signing"]["identity"],
               "identity_provider": cfg["signing"]["identity_provider"],
               "ignore_paths": cfg["signing"]["ignore_paths"],

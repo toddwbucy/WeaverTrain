@@ -26,7 +26,8 @@ The reference files stay read-only.
 
 **Q8-SIGN.** Verify `model.sig` with the `model-signing` tool before conversion.
 Check it against the pinned signer identity and identity provider in `config/gguf-q8.toml`.
-The pinned identity must come from an IBM statement, not from the signature bundle.
+The pinned identity is the operator's pick, together with the repository and revision it is trusted for.
+The signature bundle alone never chooses it.
 Record the tool version, the command, the result and the identity in the record.
 Stop if the verification fails or if no identity is pinned.
 
@@ -79,13 +80,9 @@ The real conversion starts only from the merged commit.
 
 - **Ruled: RoPE line.** `WARNING:hf-to-gguf:Unknown RoPE type: default` is exempt by its exact text, only when the next line is exactly `INFO:hf-to-gguf:gguf: rope scaling type = NONE`.
   Any other warning still stops the conversion.
-- **OPEN: signer identity.** IBM's signing page for Granite 4.2 and earlier names `granite.preview@ibm.com`.
-  The certificate in this revision's `model.sig` names `Granite-sign@ibm.com`.
-  Both use the identity provider `https://sigstore.verify.ibm.com/oauth2`.
-  The identity in `config/gguf-q8.toml` stays empty until the operator picks.
-  A diagnostic run on 2026-12-12 used `model-signing` 1.1.1 with `certifi` and `pyOpenSSL` added.
-  With `Granite-sign@ibm.com`, the verification succeeded. With `granite.preview@ibm.com`, it failed with a mismatch of the certificate SAN.
-  That run was a measurement outside the procedure. It is not a procedure result.
+- **Ruled: signer identity.** Trust `Granite-sign@ibm.com` with the issuer `https://sigstore.verify.ibm.com/oauth2`, only for `ibm-granite/granite-4.2-30b` at revision `9e668ce1`, and refuse any other signer.
+  IBM's signing page for Granite 4.2 and earlier names `granite.preview@ibm.com`, but this revision's certificate names `Granite-sign@ibm.com`.
+  With the pinned packages, the real `model.sig` verifies as `Granite-sign@ibm.com` and is refused as `granite.preview@ibm.com`.
 - **Ruled: signing packages.** `model-signing` 1.1.1 imports `certifi` and `pyOpenSSL` without declaring them, so `extra_packages` pins `certifi==2026.11.20` and `pyOpenSSL==26.5.1`.
 - **Ruled: STE build.** The STE adapter retrains on the frozen Granite R1 build (`train.jsonl` `e25a70cb`). There is no rebuild.
 - The classifier training data needs a discussion with the operator before any work starts.

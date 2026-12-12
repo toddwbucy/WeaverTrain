@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import shutil
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from weaver_train import manifest as mf
 ROPE = "WARNING:hf-to-gguf:Unknown RoPE type: default"
 ROPE_NEXT = "INFO:hf-to-gguf:gguf: rope scaling type = NONE"
 ROPE_RULE = {"line": ROPE, "next": ROPE_NEXT}
+SIGNER = "Granite-sign@ibm.com"
 TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json",
                    "vocab.json", "merges.txt", "chat_template.jinja")
 
@@ -70,8 +72,13 @@ def test_config_pins_the_spu_commit_and_the_rulings():
     # Ruled 2026-12-12: the RoPE line only, by exact text and next line; the two packages.
     assert cfg["converter"]["allowed_warnings"] == [ROPE_RULE]
     assert cfg["signing"]["extra_packages"] == ["certifi==2026.11.20", "pyOpenSSL==26.5.1"]
-    # Still open: no identity is pinned until the operator picks.
-    assert cfg["signing"]["identity"] == ""
+    # Ruled 2026-12-12: IBM's signer for this repository at this revision only.
+    assert cfg["signing"]["identity"] == SIGNER
+    assert cfg["signing"]["identity_provider"] == "https://sigstore.verify.ibm.com/oauth2"
+    assert cfg["signing"]["repository"] == "ibm-granite/granite-4.2-30b"
+    assert cfg["signing"]["revision"] == "9e668ce1c538387ef24d3644e9b0606647762636"
+    assert qg.model_source(cfg) == {"repo_id": cfg["signing"]["repository"],
+                                    "revision": cfg["signing"]["revision"]}
 
 
 # ----------------------------------------------------------------- stop rules
@@ -118,6 +125,7 @@ def test_subprocesses_inherit_no_stray_variables(monkeypatch):
 
 def test_signature_step_refuses_without_a_pinned_identity(tmp_path):
     cfg = qg.load_config()
+    cfg["signing"]["identity"] = ""
     with pytest.raises(qg.QuantizeError, match="no signer identity"):
         qg.signature_command(cfg, tmp_path)
 
@@ -140,6 +148,45 @@ def test_signature_failure_stops_and_is_recorded(tmp_path, monkeypatch):
     monkeypatch.setattr(qg, "run", lambda *a, **k: Proc())
     with pytest.raises(qg.QuantizeError, match="did not verify.*identity mismatch"):
         qg.verify_signature(cfg, tmp_path, model, tmp_path / "sig.log")
+
+
+def test_signer_is_trusted_only_for_the_pinned_revision(tmp_path, monkeypatch):
+    cfg = qg.load_config()
+    monkeypatch.setattr(qg, "run", lambda *a, **k: pytest.fail("the verifier must not run"))
+    monkeypatch.setattr(qg, "model_source", lambda c: {
+        "repo_id": "ibm-granite/granite-4.2-30b", "revision": "0" * 40})
+    with pytest.raises(qg.QuantizeError, match="pinned for ibm-granite/granite-4.2-30b@9e668ce1"):
+        qg.verify_signature(cfg, tmp_path, tmp_path, tmp_path / "sig.log")
+
+
+def signing_python():
+    """The toolchain's signing environment, if it is built with its pinned packages."""
+    root = os.environ.get("WEAVER_TRAIN_GGUF_TOOLCHAIN")
+    py = qg.venv_python(qg.tool_paths(Path(root))["signing_venv"]) if root else None
+    if py is None or not py.exists() or subprocess.run(
+            [py, "-I", "-c", "import model_signing._signing.sign_certificate"],
+            capture_output=True).returncode != 0:
+        pytest.skip("no signing environment with model-signing and its pinned packages")
+    return py
+
+
+@pytest.mark.parametrize("identity, verified", [(SIGNER, True), ("granite.preview@ibm.com", False)])
+def test_real_model_sig_verifies_only_as_the_pinned_signer(identity, verified, tmp_path):
+    """IBM's real model.sig: the pinned signer verifies, and another identity is refused."""
+    signing_python()
+    cfg = qg.load_config()
+    store = os.environ.get("WEAVER_TRAIN_MODEL_STORE")
+    m = mf.load_tree(qg.REPO / "manifests" / "models" / f"{cfg['model']}.json")
+    model_dir = Path(store) / m.local_dir_name if store else None
+    if model_dir is None or not (model_dir / "model.sig").is_file():
+        pytest.skip("the reference tree with model.sig is not in WEAVER_TRAIN_MODEL_STORE")
+    cfg["signing"]["identity"] = identity
+    root = Path(os.environ["WEAVER_TRAIN_GGUF_TOOLCHAIN"])
+    if verified:
+        assert qg.verify_signature(cfg, root, Path(model_dir), tmp_path / "sig.log")["verified"]
+    else:
+        with pytest.raises(qg.QuantizeError, match="did not verify.*SANs do not match"):
+            qg.verify_signature(cfg, root, Path(model_dir), tmp_path / "sig.log")
 
 
 # ----------------------------------------------------------------- checker units
