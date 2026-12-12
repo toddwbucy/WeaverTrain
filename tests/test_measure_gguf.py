@@ -212,9 +212,12 @@ def test_cccl_version_from_the_toolkit_header(tmp_path):
     nvcc = tmp_path / "cuda" / "bin" / "nvcc"
     nvcc.parent.mkdir(parents=True)
     nvcc.write_text("")
-    header = tmp_path / "cuda" / "targets" / "x86_64-linux" / "include" / "cccl" / "cuda" / "version"
-    header.parent.mkdir(parents=True)
-    header.write_text("#define CCCL_VERSION 3005000\n")
+    cccl = tmp_path / "cuda" / "targets" / "x86_64-linux" / "include" / "cccl" / "cuda"
+    (cccl / "std" / "__cccl").mkdir(parents=True)
+    # As CUDA 13.5 lays it out: cuda/version only includes; the define is in version.h.
+    (cccl / "version").write_text("#include <cuda/std/version>\n")
+    header = cccl / "std" / "__cccl" / "version.h"
+    header.write_text("#define CCCL_VERSION 3005000\n#define CCCL_MAJOR_VERSION (CCCL_VERSION / 1000000)\n")
     assert mg.cccl_version(nvcc) == "3.5.0"
     header.unlink()
     with pytest.raises(qg.QuantizeError, match="CCCL"):

@@ -102,5 +102,9 @@ It states the CCCL caveat beside the first number.
 2. the code, with unit tests that need no GPU;
 3. review and a draft PR.
 
-The measurement runs only from the merged commit, in this order: `toolchain`, `seal-reference`, `fit`, `speed`, `compare`, `seal`.
+The measurement runs only from merged commits, in this order:
+1. `toolchain` and `seal-reference`, from the merged commit of this code.
+2. A draft PR with the new `manifests/derived/granite-4.2-30b-bf16.json` and the result of `seal-reference`. The operator merges it.
+3. `fit`, `speed`, `compare` and `seal`, all from that new merged commit. The run records it.
+4. A draft report PR with `manifests/measurements/granite-4.2-30b-s80.json` and the report.
 A failure stops the run. Nothing is retried without the Planner's word.

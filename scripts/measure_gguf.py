@@ -20,6 +20,10 @@ retries. One command runs on a run at a time, and only from a clean merged commi
 ``toolchain`` needs the CUDA toolkit's ``bin`` directory on PATH (it finds ``nvcc`` there
 and records only its version). It builds in a new ``build-s80`` directory beside a clean
 checkout of the pinned commit in ``src/``, which it clones if it is absent.
+
+``seal-reference`` writes ``manifests/derived/granite-4.2-30b-bf16.json`` into the checkout.
+That manifest is committed and merged through a draft PR before ``fit``, which runs, like
+every later command, from a clean merged commit that holds it (QM-ORDER).
 """
 
 from __future__ import annotations
@@ -86,8 +90,8 @@ def source_identity(cfg: dict, src: Path) -> str:
 def cccl_version(nvcc: Path) -> str:
     """The CCCL version the toolkit ships, from its own header (no path is recorded)."""
     root = nvcc.resolve().parent.parent
-    for rel in ("targets/x86_64-linux/include/cccl/cuda/version", "include/cccl/cuda/version",
-                "include/cuda/version"):
+    for rel in ("targets/x86_64-linux/include/cccl/cuda/std/__cccl/version.h",
+                "include/cccl/cuda/std/__cccl/version.h", "include/cuda/std/__cccl/version.h"):
         header = root / rel
         if header.is_file():
             match = CCCL_VERSION.search(header.read_text())
@@ -119,6 +123,7 @@ def build_toolchain(cfg: dict, root: Path) -> dict:
     host = shutil.which(c["cxx"])
     require(nvcc is not None, "QM-TOOLS: nvcc is not on PATH")
     require(host is not None, f"QM-TOOLS: {c['cxx']} is not on PATH")
+    cccl = cccl_version(Path(nvcc))  # before the build, so a missing header costs nothing
     env = qg.cpu_env()
     env.update(CC=c["cc"], CXX=c["cxx"])
     flags = [*c["cmake_flags"], f"-DCMAKE_CUDA_HOST_COMPILER={host}"]
@@ -135,7 +140,7 @@ def build_toolchain(cfg: dict, root: Path) -> dict:
         "cuda_host_compiler": c["cxx"], "nvcc_append_flags": c["nvcc_append_flags"],
         "targets": c["targets"], "binaries": qg.binary_hashes(p["build"], c["targets"]),
         "nvcc": [line for line in qg.run([nvcc, "--version"]).stdout.splitlines() if "release" in line],
-        "cccl": cccl_version(Path(nvcc)),
+        "cccl": cccl,
         "cc": qg.run([c["cc"], "--version"]).stdout.splitlines()[0],
         "cxx": qg.run([c["cxx"], "--version"]).stdout.splitlines()[0],
         "cmake": qg.run(["cmake", "--version"]).stdout.splitlines()[0],
