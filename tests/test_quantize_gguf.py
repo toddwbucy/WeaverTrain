@@ -270,6 +270,37 @@ def test_q8_0_bound_accepts_a_correct_quantization_and_finds_faults():
     assert not gc.q8_0_bound(x[:8], raw)["ok"]  # block count differs
 
 
+class StubGguf:
+    """gguf-py's Q8_0 entry point, backed by the reference quantizer above."""
+    class GGMLQuantizationType:
+        Q8_0 = "Q8_0"
+
+    class quants:
+        @staticmethod
+        def quantize(x, qtype):
+            assert qtype == "Q8_0"
+            return reference_q8_0(x).reshape(x.shape[0], -1)
+
+
+def test_q8_0_check_in_row_chunks_matches_one_pass_and_finds_late_faults():
+    rng = np.random.default_rng(1)
+    x = (rng.standard_normal((37, 96)) * 0.02).astype(np.float32)
+    raw = reference_q8_0(x).reshape(-1)
+    whole = gc.check_q8_0(StubGguf, x, raw, chunk_values=x.size)
+    chunked = gc.check_q8_0(StubGguf, x, raw, chunk_values=5 * 96)  # 8 chunks, last one short
+    assert whole["chunks"] == 1 and chunked["chunks"] == 8
+    assert whole["bytes_equal"] and chunked["bytes_equal"]
+    assert chunked["bound"] == whole["bound"] == gc.q8_0_bound(x, raw)
+
+    late = raw.copy().reshape(-1, 34)
+    late[-2, 20] = np.uint8((int(late[-2, 20]) + 5) % 256)  # a block in the last chunk
+    bad = gc.check_q8_0(StubGguf, x, late.reshape(-1), chunk_values=5 * 96)
+    assert not bad["bytes_equal"] and bad["bound"]["bad_values"] >= 1 and not bad["bound"]["ok"]
+
+    short = gc.check_q8_0(StubGguf, x, raw[:-34], chunk_values=5 * 96)
+    assert not short["bytes_equal"] and "blocks in file" in short["bound"]["reason"]
+
+
 def test_metadata_floats_compare_at_float32():
     expected = {"granite.attention.scale": 0.0078125, "granite.rope.freq_base": 50000000.0,
                 "general.architecture": "granite"}

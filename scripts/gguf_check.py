@@ -209,6 +209,51 @@ def scalar_fields(reader) -> dict:
     return out
 
 
+# Rows are checked in chunks of about this many values, so the float64 temporaries of the
+# bound stay near 1 GB per worker even for the 4x10^8-value embedding and output tensors.
+CHUNK_VALUES = 1 << 24
+
+
+def merge_bounds(parts: list[dict]) -> dict:
+    out = {"ok": all(b["ok"] for b in parts), "blocks": 0, "bad_scales": 0, "bad_range": 0,
+           "bad_values": 0, "max_error_to_limit": 0.0, "max_abs_error": 0.0}
+    for b in parts:
+        if "reason" in b:
+            out.setdefault("reason", b["reason"])
+            continue
+        for key in ("blocks", "bad_scales", "bad_range", "bad_values"):
+            out[key] += b[key]
+        for key in ("max_error_to_limit", "max_abs_error"):
+            out[key] = max(out[key], b[key])
+    return out
+
+
+def check_q8_0(gguf, values: np.ndarray, raw: np.ndarray, chunk_values: int = CHUNK_VALUES) -> dict:
+    """Byte equality with gguf.quants and the independent bound, row chunk by row chunk.
+
+    Q8_0 blocks never cross a row, so each chunk of whole rows has its own block bytes.
+    """
+    rows = values.reshape(-1, values.shape[-1]) if values.ndim > 1 else values.reshape(1, -1)
+    cols = rows.shape[1]
+    if cols % QK8_0:
+        return {"bytes_equal": False,
+                "bound": {"ok": False, "reason": f"row length {cols} is not a multiple of {QK8_0}"}}
+    row_bytes = cols // QK8_0 * Q8_0_BLOCK_BYTES
+    if raw.size != rows.shape[0] * row_bytes:
+        return {"bytes_equal": False,
+                "bound": {"ok": False, "reason": f"{raw.size // Q8_0_BLOCK_BYTES} blocks in file, "
+                                                 f"{rows.size // QK8_0} expected"}}
+    step = max(1, chunk_values // cols)
+    equal, parts = True, []
+    for start in range(0, rows.shape[0], step):
+        chunk = np.ascontiguousarray(rows[start:start + step], dtype=np.float32)
+        stored = raw[start * row_bytes:(start + chunk.shape[0]) * row_bytes]
+        expected = gguf.quants.quantize(chunk, gguf.GGMLQuantizationType.Q8_0)
+        equal = equal and bool(np.array_equal(expected.reshape(-1).view(np.uint8), stored))
+        parts.append(q8_0_bound(chunk, stored))
+    return {"bytes_equal": equal, "bound": merge_bounds(parts), "chunks": len(parts)}
+
+
 def check_tensor(gguf, config, ref_name, entry, tensor) -> dict:
     values = reference_layout(config, ref_name, read_reference(entry))
     shape = [int(n) for n in tensor.shape]
@@ -222,10 +267,7 @@ def check_tensor(gguf, config, ref_name, entry, tensor) -> dict:
     raw = np.asarray(tensor.data)
     qtype = tensor.tensor_type
     if qtype == gguf.GGMLQuantizationType.Q8_0:
-        expected = gguf.quants.quantize(values.astype(np.float32), qtype)
-        row["bytes_equal"] = bool(np.array_equal(expected.reshape(-1).view(np.uint8),
-                                                 raw.reshape(-1).view(np.uint8)))
-        row["bound"] = q8_0_bound(values, raw.reshape(-1).view(np.uint8))
+        row.update(check_q8_0(gguf, values, raw.reshape(-1).view(np.uint8)))
         row["ok"] = row["bytes_equal"] and row["bound"]["ok"]
     elif qtype in (gguf.GGMLQuantizationType.F32, gguf.GGMLQuantizationType.F16,
                    gguf.GGMLQuantizationType.BF16):
