@@ -1,0 +1,92 @@
+# s80 (docs/granite-q8-measure-brief.md): measure our sealed Granite Q8_0 on CUDA.
+# Locations come from .env only: WEAVER_TRAIN_GGUF_CUDA_TOOLCHAIN, WEAVER_TRAIN_MEASURE_STORE,
+# WEAVER_TRAIN_DERIVED_STORE, WEAVER_TRAIN_GGUF_TOOLCHAIN and WEAVER_TRAIN_MODEL_STORE.
+
+name = "granite-4.2-30b-s80"        # manifests/measurements/<name>.json
+engine = "llama-cpp-gguf"           # never pooled with python-hf (docs/decisions.md)
+q8 = "granite-4.2-30b-q8_0"         # manifests/derived/<q8>.json, sealed by step one
+reference = "granite-4.2-30b-bf16"  # manifests/derived/<reference>.json, sealed by seal-reference
+reference_file = "granite-4.2-30b-bf16.gguf"  # the cross check's bf16 file, by name
+reference_file_type = 32            # LlamaFileType.MOSTLY_BF16
+caveat = "CUDA build with CCCL 3.5.0, outside the SPU's CCCL window (3.1.4 to 3.3.4): this measures our Q8_0 on CUDA, not the SPU's build"
+
+[cuda]
+# QM-TOOLS: the step-one commit, built with CUDA. The flag stands in for upstream 8cef8201
+# (an include of <cuda/iterator> in argsort.cu) without a change to the source tree.
+repository = "https://github.com/ggml-org/llama.cpp"
+commit = "e21cdc11a0461d8b0cbd28cc356d993bf6be7282"
+tag = "b8783"
+nvcc_append_flags = "-include cuda/iterator"
+cc = "gcc-15"
+cxx = "g++-15"
+build_type = "Release"
+build_dir = "build-s80"
+cmake_flags = ["-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=86", "-DGGML_NATIVE=ON",
+               "-DLLAMA_CURL=OFF", "-DBUILD_SHARED_LIBS=OFF", "-DLLAMA_BUILD_TESTS=OFF"]
+targets = ["llama-server", "llama-perplexity"]
+gpu_name = "NVIDIA RTX A6000"
+
+[server]
+# QM-SERVER: every layer on the GPUs, no automatic fitting, f16 KV cache (the default).
+flags = ["-ngl", "all", "--fit", "off", "-fa", "on", "-np", "1", "--no-webui", "--seed", "0"]
+# Before every start, GPUs 0 and 1 must run no compute process and use less than this.
+idle_mib = 512
+
+[perplexity]
+# QM-COMPARE: the server's settings, for llama-perplexity.
+flags = ["-ngl", "all", "--fit", "off", "-fa", "on", "--seed", "0"]
+
+[layouts.one]
+devices = "0"
+flags = ["--split-mode", "none", "--main-gpu", "0"]
+
+[layouts.two]
+devices = "0,1"
+flags = ["--split-mode", "layer"]
+
+[[series]]
+name = "q8-one"
+input = "q8"
+layout = "one"
+
+[[series]]
+name = "q8-two"
+input = "q8"
+layout = "two"
+
+[[series]]
+name = "bf16-two"
+input = "reference"
+layout = "two"
+
+[fit]
+# QM-FIT: grid from start to the trained context; never past it.
+start = 4096
+step = 1024
+max = 131072
+probe_tokens = 512
+
+[speed]
+# QM-SPEED. The series' measured maximum is added to these sizes.
+contexts = [4096, 16384, 32768, 65536]
+n_predict = 256
+repeats = 3
+
+[compare]
+# QM-COMPARE: both files on the "two" layout. The prompts are step one's (config/gguf-q8.toml).
+layout = "two"
+n_predict = 64
+n_probs = 5
+long_context = 32768
+perplexity_context = 4096
+
+[text]
+# QM-TEXT: this repository's own documents at the run commit, joined in this order.
+files = [
+  "docs/lora-rewriter-Spec.md",
+  "docs/lora-training-Spec.md",
+  "docs/environment.md",
+  "docs/granite-procedure.md",
+  "docs/nemotron-provenance.md",
+  "docs/benchmarks.md",
+]

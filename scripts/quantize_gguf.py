@@ -591,8 +591,10 @@ def reference_template_sha256(model_dir: Path) -> str | None:
 ARCHITECTURES = {"GraniteForCausalLM": "granite"}
 
 
-def check_structure(cfg: dict, result: dict, model_dir: Path, *, pins: bool = True) -> list[str]:
-    """Q8-CHECK: tensor results, metadata, pins and the template hash."""
+def check_structure(cfg: dict, result: dict, model_dir: Path, *, pins: bool = True,
+                    types: tuple[str, ...] = ("Q8_0", "F32")) -> list[str]:
+    """Q8-CHECK: tensor results, metadata, pins and the template hash. ``types`` are the
+    tensor types the file may hold (QM-REFERENCE checks a bf16 file with BF16 and F32)."""
     problems = list(result.get("problems", []))
     if not result.get("rows"):
         return problems or ["Q8-CHECK: no tensors were checked"]
@@ -613,9 +615,9 @@ def check_structure(cfg: dict, result: dict, model_dir: Path, *, pins: bool = Tr
     if ARCHITECTURES.get(named) != cfg["expect"]["architecture"]:
         problems.append(f"architecture: config.json names {named!r}, which is not pinned GGUF "
                         f"architecture {cfg['expect']['architecture']!r}")
-    non_q8 = {t for t, n in result["types"].items() if t not in ("Q8_0", "F32")}
-    if non_q8:
-        problems.append(f"unexpected tensor types: {sorted(non_q8)}")
+    unexpected = {t for t in result["types"] if t not in types}
+    if unexpected:
+        problems.append(f"unexpected tensor types: {sorted(unexpected)}")
     return problems
 
 

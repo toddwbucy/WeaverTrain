@@ -42,6 +42,7 @@ ENGINE = "python-hf"
 GGUF_ENGINE = "llama-cpp-gguf"
 DERIVED_SCHEMA = "weaver-train/derived-record/v1"
 DERIVED_KINDS = ("gguf-model", "gguf-lora")
+MEASURE_SCHEMA = "weaver-train/measure-record/v1"
 TREE_SCHEMA = "weaver-train/tree-manifest/v1"
 RUN_SCHEMA = "weaver-train/run-record/v1"
 PRECISIONS = ("bf16",)
@@ -338,6 +339,25 @@ def validate_derived_record(record: dict) -> None:
     leaks = _absolute_paths(record)
     if leaks:
         raise ManifestError(f"absolute paths in derived record: {', '.join(leaks[:5])}")
+
+
+def validate_measure_record(record: dict) -> None:
+    """Refuse a GGUF measurement record that could be pooled, misread or leak a box path."""
+    if record.get("schema") != MEASURE_SCHEMA:
+        raise ManifestError(f"unknown measure record schema {record.get('schema')!r}")
+    if record.get("engine") != GGUF_ENGINE:
+        raise ManifestError(f"measure records use engine {GGUF_ENGINE!r}, got {record.get('engine')!r}")
+    if record.get("kind") != "gguf-measurement":
+        raise ManifestError(f"kind must be 'gguf-measurement', got {record.get('kind')!r}")
+    inputs = record.get("inputs") or {}
+    if not inputs or not all(isinstance(v, dict) and v.get("name") and _is_hex(v.get("tree_hash"), 64)
+                             for v in inputs.values()):
+        raise ManifestError("each input needs a name and a 64-hex tree_hash")
+    if not _is_hex((record.get("toolchain") or {}).get("commit"), 40):
+        raise ManifestError("a 40-hex toolchain.commit is required")
+    leaks = _absolute_paths(record)
+    if leaks:
+        raise ManifestError(f"absolute paths in measure record: {', '.join(leaks[:5])}")
 
 
 # ------------------------------------------------------------------------------ CLI
