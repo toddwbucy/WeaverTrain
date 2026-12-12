@@ -29,6 +29,8 @@ gpu_name = "NVIDIA RTX A6000"
 [server]
 # QM-SERVER: every layer on the GPUs, no automatic fitting, f16 KV cache (the default).
 flags = ["-ngl", "all", "--fit", "off", "-fa", "on", "-np", "1", "--no-webui", "--seed", "0"]
+# Before every start, GPUs 0 and 1 must run no compute process and use less than this.
+idle_mib = 512
 
 [perplexity]
 # QM-COMPARE: the server's settings, for llama-perplexity.

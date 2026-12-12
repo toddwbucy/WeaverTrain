@@ -30,11 +30,14 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import re
 import shutil
+import signal
+import socket
 import statistics
 import subprocess
 import sys
@@ -54,8 +57,15 @@ REFERENCE_RECORD = qg.RECORD
 TOOL_RECORD = "toolchain-s80.json"
 DERIVED = REPO / "manifests" / "derived"
 MEASUREMENTS = REPO / "manifests" / "measurements"
-CUDA_ENV = ("CUDA_DEVICE_ORDER", "CUDA_VISIBLE_DEVICES")
 OUT_OF_MEMORY = re.compile(r"out of memory|cudaMalloc failed|failed to allocate", re.IGNORECASE)
+# Warnings llama.cpp survives; never read as the cause of a failure.
+NON_FATAL = re.compile(r"pinned memory", re.IGNORECASE)
+TERMINAL_LINES = 25
+BIND_FAILED = re.compile(r"couldn't bind|Address already in use", re.IGNORECASE)
+BIND_ATTEMPTS = 3
+BIND_WAIT = 5.0
+POLL = 0.25
+GPU_LOCK = ".gpu.lock"
 OFFLOADED = re.compile(r"offloaded (\d+)/(\d+) layers to GPU")
 BUFFER = re.compile(r"(\w+) (model|KV|compute) buffer size =\s+([\d.]+) MiB")
 PERPLEXITY = re.compile(r"Final estimate: PPL = ([\d.]+) \+/- ([\d.]+)")
@@ -81,7 +91,9 @@ def source_identity(cfg: dict, src: Path) -> str:
     """QM-TOOLS: the checkout is at the pinned commit, with no change or extra file."""
     rev = qg.run(["git", "-C", src, "rev-parse", "HEAD"]).stdout.strip()
     require(rev == cfg["cuda"]["commit"], f"QM-TOOLS: checkout is at {rev}, not {cfg['cuda']['commit']}")
-    status = qg.run(["git", "-C", src, "status", "--porcelain", "--untracked-files=all"],
+    # Ignored files too: a reused checkout could hold one the build would read
+    # (for example a header found through -include on the source include path).
+    status = qg.run(["git", "-C", src, "status", "--porcelain", "--untracked-files=all", "--ignored=matching"],
                     timeout=qg.TIMEOUT["git"]).stdout.splitlines()
     require(not status, f"QM-TOOLS: the checkout has local changes or extra files: {' | '.join(status[:5])}")
     return rev
@@ -126,7 +138,8 @@ def build_toolchain(cfg: dict, root: Path) -> dict:
     cccl = cccl_version(Path(nvcc))  # before the build, so a missing header costs nothing
     env = qg.cpu_env()
     env.update(CC=c["cc"], CXX=c["cxx"])
-    flags = [*c["cmake_flags"], f"-DCMAKE_CUDA_HOST_COMPILER={host}"]
+    # The recorded nvcc is the one cmake compiles with: named here, not searched for.
+    flags = [*c["cmake_flags"], f"-DCMAKE_CUDA_COMPILER={nvcc}", f"-DCMAKE_CUDA_HOST_COMPILER={host}"]
     qg.run(["cmake", "-S", p["src"], "-B", p["build"], f"-DCMAKE_BUILD_TYPE={c['build_type']}", *flags],
            env=env, log=p["log"], timeout=qg.TIMEOUT["build"])
     # The flag is set for the build command alone: never exported, never in the configure.
@@ -187,7 +200,13 @@ def sealed_dir(name: str) -> tuple[Path, mf.TreeManifest]:
 
 
 def sealed_gguf(name: str) -> dict:
+    """QM-INPUT: a sealed GGUF before it is read: every file's full hash (sealed_dir), and
+    no write bit on its files or its directory, as step one's reverify_input checked."""
     directory, manifest = sealed_dir(name)
+    writable = qg.writable_paths(directory)
+    if directory.stat().st_mode & 0o222:
+        writable.insert(0, ".")
+    require(not writable, f"QM-INPUT: {name} is writable: {', '.join(writable[:5])}")
     record = qg.load_record(directory)
     require(record.get("status") == "completed", f"QM-INPUT: {name} is not sealed as completed")
     ggufs = [f for f in manifest.files if f.path.endswith(".gguf")]
@@ -271,6 +290,10 @@ def seal_reference(cfg, args, out: Path, partial: Path, retired: Path) -> int:
                   "convert": {"status": "completed", "outtype": "bf16",
                               "output": {"file": target.name, "sha256": want,
                                          "size": target.stat().st_size},
+                              # A hard link: the cross work file is the same inode, made
+                              # read-only with it.
+                              "link": {"linked": linked, "nlink": target.stat().st_nlink,
+                                       "source_dir": source.parent.name},
                               "made_by": {"name": cfg["q8"], "tree_hash": q8_manifest.tree_hash,
                                           "step": "cross", "ended_at": cross.get("ended_at")}},
                   "structure": {"status": "completed", "checked": result.get("checked"),
@@ -307,40 +330,130 @@ def server_command(cfg: dict, build: Path, gguf: Path, context: int, layout: str
             "-c", str(context), *cfg["server"]["flags"], *cfg["layouts"][layout]["flags"]]
 
 
+def terminating_text(text: str) -> str:
+    """The end of an instance's log, where a fatal error is printed, without the warnings
+    llama.cpp survives (a failed pinned host buffer falls back to pageable memory)."""
+    lines = [line for line in text.splitlines() if not NON_FATAL.search(line)]
+    return "\n".join(lines[-TERMINAL_LINES:])
+
+
 def log_facts(text: str) -> dict:
-    """Offload count and buffer sizes, from the server's own log lines."""
+    """Offload count and buffer sizes from the server's own log lines, and whether its
+    terminating error is a memory failure."""
     offloaded = OFFLOADED.findall(text)
     buffers: dict[str, float] = {}
     for device, kind, mib in BUFFER.findall(text):
         buffers[f"{device} {kind}"] = buffers.get(f"{device} {kind}", 0.0) + float(mib)
     return {"offloaded": [list(map(int, o)) for o in offloaded], "buffers_mib": buffers,
-            "out_of_memory": bool(OUT_OF_MEMORY.search(text))}
+            "out_of_memory": bool(OUT_OF_MEMORY.search(terminating_text(text)))}
 
 
-def gpu_memory(devices: str) -> list[str]:
-    out = qg.run(["nvidia-smi", "--query-gpu=index,memory.used,memory.total", "--format=csv,noheader"],
-                 env=gpu_env(devices), check=False, timeout=TIMEOUT["smi"]).stdout
+def smi(args: list[str]) -> list[str]:
+    out = qg.run(["nvidia-smi", *args, "--format=csv,noheader"], env=gpu_env("0,1"),
+                 timeout=TIMEOUT["smi"]).stdout
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
+def gpu_memory(devices: str) -> list[str]:
+    """Memory in use on the series' own GPUs (nvidia-smi ignores CUDA_VISIBLE_DEVICES, so
+    it is told the indices; NVML's order is PCI bus order, as CUDA_DEVICE_ORDER here)."""
+    return smi(["-i", devices, "--query-gpu=index,memory.used,memory.total"])
+
+
+def gpus_idle(cfg: dict) -> dict:
+    """Before every server start: no compute process on GPUs 0 and 1, and each card's
+    memory in use under the floor. A busy card stops the run; it is never a "no"."""
+    apps = smi(["-i", "0,1", "--query-compute-apps=pid,process_name,used_memory"])
+    memory = smi(["-i", "0,1", "--query-gpu=index,memory.used"])
+    used = {line.split(",")[0].strip(): float(line.split(",")[1].split()[0]) for line in memory}
+    seen = {"at": now(), "compute_apps": len(apps), "memory_used_mib": used}
+    require(not apps and len(used) == 2 and all(v < cfg["server"]["idle_mib"] for v in used.values()),
+            f"QM-SERVER: GPUs 0 and 1 are not idle ({len(apps)} compute processes, memory used {used} MiB); "
+            "the run stops")
+    return seen
+
+
+def port_in_use(port: int) -> bool:
+    with socket.socket() as s:
+        s.settimeout(1)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def die_with_parent() -> None:
+    """In the child, before exec: the kernel kills the server if this process dies, by any
+    signal, so a killed command never leaves a server holding the cards."""
+    import ctypes
+
+    PR_SET_PDEATHSIG = 1
+    ctypes.CDLL("libc.so.6", use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+
+
+def stop_on_signals() -> None:
+    """SIGTERM and SIGHUP end the command through SystemExit, so every finally runs and
+    each server is stopped (a closed terminal, `timeout` or `kill`)."""
+    def handler(signum, frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, handler)
+    signal.signal(signal.SIGHUP, handler)
+
+
 class ServerFailed(QuantizeError):
-    def __init__(self, reason: str, out_of_memory: bool):
+    def __init__(self, reason: str, facts: dict):
         super().__init__(reason)
-        self.out_of_memory = out_of_memory
+        self.facts = facts
+        self.out_of_memory = facts["out_of_memory"]
+
+
+def launch(cfg: dict, build: Path, gguf: Path, context: int, layout: str, log: Path):
+    """Start one server on a free port. A port taken between choosing and binding it is
+    not the server's failure: it starts again on a new port, up to BIND_ATTEMPTS times."""
+    for _ in range(BIND_ATTEMPTS):
+        port = qg.free_port()
+        require(not port_in_use(port), f"QM-SERVER: something listens on port {port}")
+        start = log.stat().st_size if log.exists() else 0
+        with open(log, "a") as out:
+            out.write(f"\n=== {now()} context {context} layout {layout} file {gguf.name}\n")
+            out.flush()
+            proc = subprocess.Popen([str(c) for c in server_command(cfg, build, gguf, context, layout, port)],
+                                    env=gpu_env(cfg["layouts"][layout]["devices"]), stdout=out,
+                                    stderr=subprocess.STDOUT, start_new_session=True,
+                                    preexec_fn=die_with_parent)
+        t0 = time.monotonic()
+        while proc.poll() is None and time.monotonic() - t0 < BIND_WAIT:
+            with open(log, errors="replace") as f:
+                f.seek(start)
+                if BIND_FAILED.search(f.read()):
+                    break
+            time.sleep(POLL)
+        with open(log, errors="replace") as f:
+            f.seek(start)
+            bind_failed = bool(BIND_FAILED.search(f.read()))
+        if not bind_failed:
+            return proc, port, start
+        stop(proc)
+    raise QuantizeError(f"QM-SERVER: no free port after {BIND_ATTEMPTS} attempts")
+
+
+def stop(proc) -> None:
+    if proc.poll() is None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
 
 
 @contextlib.contextmanager
 def server(cfg: dict, build: Path, gguf: Path, context: int, layout: str, log: Path):
-    """QM-SERVER: one server, every layer on the GPUs. A load or request failure raises
-    ServerFailed, which says whether the log shows a memory failure."""
-    port = qg.free_port()
-    start = log.stat().st_size if log.exists() else 0
-    cmd = server_command(cfg, build, gguf, context, layout, port)
-    with open(log, "a") as out:
-        out.write(f"\n=== {now()} context {context} layout {layout} file {gguf.name}\n")
-        out.flush()
-        proc = subprocess.Popen([str(c) for c in cmd], env=gpu_env(cfg["layouts"][layout]["devices"]),
-                                stdout=out, stderr=subprocess.STDOUT)
+    """QM-SERVER: one server, every layer on the GPUs, started only on idle cards. A load
+    or request failure raises ServerFailed, with the log's facts and whether its
+    terminating error is a memory failure."""
+    idle = gpus_idle(cfg)
+    proc, port, start = launch(cfg, build, gguf, context, layout, log)
     base = f"http://127.0.0.1:{port}"
 
     def text() -> str:
@@ -349,8 +462,10 @@ def server(cfg: dict, build: Path, gguf: Path, context: int, layout: str, log: P
             return f.read()
 
     def failed(reason: str):
-        facts = log_facts(text())
-        return ServerFailed(reason, facts["out_of_memory"])
+        facts = {**log_facts(text()), "idle_before": idle}
+        with contextlib.suppress(QuantizeError):
+            facts["gpu_memory"] = gpu_memory(cfg["layouts"][layout]["devices"])
+        return ServerFailed(reason, facts)
 
     t0 = time.monotonic()
     try:
@@ -364,7 +479,7 @@ def server(cfg: dict, build: Path, gguf: Path, context: int, layout: str, log: P
                 pass
             if time.monotonic() - t0 > TIMEOUT["probe"]:
                 raise failed("llama-server did not become ready")
-            time.sleep(1)
+            time.sleep(POLL)
         facts = log_facts(text())
         layers = facts["offloaded"]
         require(layers and layers[-1][0] == layers[-1][1],
@@ -378,14 +493,26 @@ def server(cfg: dict, build: Path, gguf: Path, context: int, layout: str, log: P
                 raise failed(f"request failed: {type(e).__name__}") from e
 
         yield {"base": base, "ready_seconds": round(time.monotonic() - t0, 1), "facts": facts,
-               "request": request, "memory": lambda: gpu_memory(cfg["layouts"][layout]["devices"])}
+               "idle_before": idle, "request": request,
+               "memory": lambda: gpu_memory(cfg["layouts"][layout]["devices"])}
     finally:
-        proc.terminate()
+        stop(proc)
+
+
+@contextlib.contextmanager
+def gpu_lock():
+    """One GPU command at a time on this machine, across run directories."""
+    store = qg.env_dir("WEAVER_TRAIN_MEASURE_STORE")
+    store.mkdir(parents=True, exist_ok=True)
+    fd = os.open(store / GPU_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
         try:
-            proc.wait(timeout=120)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as e:
+            raise QuantizeError("QM-SERVER: another measurement holds the GPUs; one at a time") from e
+        yield
+    finally:
+        os.close(fd)
 
 
 def completion(prompt: list[int], n_predict: int, *, n_probs: int = 0, ignore_eos: bool = False) -> dict:
@@ -551,32 +678,54 @@ def search(sizes: list[int], probe) -> tuple[int | None, list[int]]:
     return sizes[lo], probed
 
 
-def fit_series(cfg: dict, build: Path, gguf: Path, layout: str, ids: list[int], log: Path) -> dict:
-    probes = []
+def fit_series(cfg: dict, build: Path, gguf: Path, layout: str, ids: list[int], log: Path,
+               row: dict, save) -> None:
+    """QM-FIT for one series. ``row`` lives in the record: each probe, the found size and
+    the confirmation are written to it, and saved, as they happen, so a stop keeps all
+    that was measured."""
+    row.update(probes=[], max_context=None, confirm=None)
 
     def probe(size: int) -> bool:
-        row = {"context": size}
+        entry = {"context": size}
+        row["probes"].append(entry)
         try:
             with server(cfg, build, gguf, size, layout, log) as s:
+                entry["idle_before"] = s["idle_before"]
                 n = min(cfg["fit"]["probe_tokens"], size - 1)
                 s["request"](completion(filler(ids, n), 1), TIMEOUT["probe"])
-                row.update(ok=True, buffers_mib=s["facts"]["buffers_mib"], gpu_memory=s["memory"]())
+                entry.update(ok=True, buffers_mib=s["facts"]["buffers_mib"], gpu_memory=s["memory"]())
         except ServerFailed as e:
+            entry.update(ok=False, reason=str(e), out_of_memory=e.out_of_memory,
+                         buffers_mib=e.facts["buffers_mib"], gpu_memory=e.facts.get("gpu_memory"),
+                         idle_before=e.facts["idle_before"])
+            save()
             require(e.out_of_memory, f"QM-FIT: a probe at {size} failed for a reason other than memory: {e}")
-            row.update(ok=False, reason="out of memory")
-        probes.append(row)
-        return row["ok"]
+        save()
+        return entry["ok"]
 
     best, _ = search(grid(cfg), probe)
     require(best is not None, f"QM-FIT: even {cfg['fit']['start']} tokens do not fit")
-    # Confirm: one prefill that fills the found window. A failure here fails the step.
-    with server(cfg, build, gguf, best, layout, log) as s:
-        t0 = time.monotonic()
-        resp = s["request"](completion(filler(ids, best - 8), 8, ignore_eos=True), TIMEOUT["prefill"])
-        confirm = {"context": best, "prompt_tokens": (resp.get("timings") or {}).get("prompt_n"),
-                   "seconds": round(time.monotonic() - t0, 1), "gpu_memory": s["memory"]()}
-    require(confirm["prompt_tokens"] == best - 8, f"QM-FIT: the confirming prefill ran {confirm['prompt_tokens']} tokens")
-    return {"max_context": best, "probes": probes, "confirm": confirm}
+    row["max_context"] = best
+    row["confirm"] = {"context": best, "status": "started"}
+    save()
+    # Confirm: one prefill that fills the found window. A failure here fails the step,
+    # with the result as it stands.
+    try:
+        with server(cfg, build, gguf, best, layout, log) as s:
+            row["confirm"]["idle_before"] = s["idle_before"]
+            t0 = time.monotonic()
+            resp = s["request"](completion(filler(ids, best - 8), 8, ignore_eos=True), TIMEOUT["prefill"])
+            row["confirm"].update(prompt_tokens=(resp.get("timings") or {}).get("prompt_n"),
+                                  seconds=round(time.monotonic() - t0, 1), gpu_memory=s["memory"]())
+    except ServerFailed as e:
+        row["confirm"].update(status="failed", reason=str(e), out_of_memory=e.out_of_memory,
+                              buffers_mib=e.facts["buffers_mib"], gpu_memory=e.facts.get("gpu_memory"))
+        save()
+        raise
+    ok = row["confirm"]["prompt_tokens"] == best - 8
+    row["confirm"]["status"] = "completed" if ok else "failed"
+    save()
+    require(ok, f"QM-FIT: the confirming prefill ran {row['confirm']['prompt_tokens']} tokens, not {best - 8}")
 
 
 def cmd_fit(cfg, args) -> int:
@@ -601,13 +750,16 @@ def cmd_fit(cfg, args) -> int:
         record = new_record(cfg, tool, inputs, info, commit)
         save_record(run_dir, record)
         log = run_dir / "server-fit.log"
-        with step(run_dir, record, "fit") as entry:
+        with gpu_lock(), step(run_dir, record, "fit") as entry:
             entry["series"] = {}
-            for s in cfg["series"]:
-                result = fit_series(cfg, build, inputs[s["input"]]["path"], s["layout"], ids, log)
-                entry["series"][s["name"]] = result
-                save_record(run_dir, record)
-            entry["log_sha256"] = mf.sha256_file(log)
+            try:
+                for s in cfg["series"]:
+                    entry["series"][s["name"]] = {}
+                    fit_series(cfg, build, inputs[s["input"]]["path"], s["layout"], ids, log,
+                               entry["series"][s["name"]], lambda: save_record(run_dir, record))
+            finally:
+                if log.exists():
+                    entry["log_sha256"] = mf.sha256_file(log)
     print(json.dumps({k: v["max_context"] for k, v in entry["series"].items()}, indent=2))
     return 0
 
@@ -623,34 +775,44 @@ def speed_contexts(cfg: dict, max_context: int) -> list[int]:
     return sorted({c for c in cfg["speed"]["contexts"] if c <= max_context} | {max_context})
 
 
+def speed_point(cfg: dict, build: Path, gguf: Path, layout: str, context: int, ids: list[int],
+                log: Path) -> dict:
+    """QM-SPEED at one size: the full window, every repeat, measured by the server."""
+    sp = cfg["speed"]
+    with server(cfg, build, gguf, context, layout, log) as srv:
+        timings = []
+        for _ in range(sp["repeats"]):
+            resp = srv["request"](completion(filler(ids, context - sp["n_predict"]), sp["n_predict"],
+                                             ignore_eos=True), TIMEOUT["prefill"])
+            t = resp.get("timings") or {}
+            require(t.get("predicted_n") == sp["n_predict"],
+                    f"QM-SPEED: {t.get('predicted_n')} tokens generated, not {sp['n_predict']}")
+            # The whole prompt, every repeat: no cache may serve part of it.
+            require(t.get("prompt_n") == context - sp["n_predict"],
+                    f"QM-SPEED: {t.get('prompt_n')} prompt tokens evaluated, not {context - sp['n_predict']}")
+            timings.append(t)
+    return {"context": context, "repeats": len(timings), "idle_before": srv["idle_before"],
+            "prefill_tok_s": summary([t["prompt_per_second"] for t in timings]),
+            "decode_tok_s": summary([t["predicted_per_second"] for t in timings]), "timings": timings}
+
+
 @qg.locked
 def cmd_speed(cfg, args) -> int:
     run_dir, record, inputs, build, ctx = run_context(cfg, args)
     require(record["steps"].get("fit", {}).get("status") == "completed", "QM-SPEED: run fit first")
     ids = text_tokens(run_dir, record)
-    sp = cfg["speed"]
     log = run_dir / "server-speed.log"
-    with step(run_dir, record, "speed") as entry:
+    with gpu_lock(), step(run_dir, record, "speed") as entry:
         entry["series"] = {}
-        for s in cfg["series"]:
-            rows = []
-            for context in speed_contexts(cfg, record["steps"]["fit"]["series"][s["name"]]["max_context"]):
-                with server(cfg, build, inputs[s["input"]]["path"], context, s["layout"], log) as srv:
-                    timings = []
-                    for _ in range(sp["repeats"]):
-                        resp = srv["request"](completion(filler(ids, context - sp["n_predict"]), sp["n_predict"],
-                                                         ignore_eos=True), TIMEOUT["prefill"])
-                        t = resp.get("timings") or {}
-                        require(t.get("predicted_n") == sp["n_predict"],
-                                f"QM-SPEED: {t.get('predicted_n')} tokens generated, not {sp['n_predict']}")
-                        timings.append(t)
-                rows.append({"context": context, "repeats": len(timings),
-                             "prefill_tok_s": summary([t["prompt_per_second"] for t in timings]),
-                             "decode_tok_s": summary([t["predicted_per_second"] for t in timings]),
-                             "timings": timings})
-            entry["series"][s["name"]] = rows
-            save_record(run_dir, record)
-        entry["log_sha256"] = mf.sha256_file(log)
+        try:
+            for s in cfg["series"]:
+                rows = entry["series"][s["name"]] = []
+                for context in speed_contexts(cfg, record["steps"]["fit"]["series"][s["name"]]["max_context"]):
+                    rows.append(speed_point(cfg, build, inputs[s["input"]]["path"], s["layout"], context, ids, log))
+                    save_record(run_dir, record)
+        finally:
+            if log.exists():
+                entry["log_sha256"] = mf.sha256_file(log)
     print(table(record))
     return 0
 
@@ -678,7 +840,13 @@ def compare_rows(a: dict, b: dict) -> dict:
 def greedy(srv: dict, ids: list[int], n_predict: int, n_probs: int) -> dict:
     resp = srv["request"](completion(ids, n_predict, n_probs=n_probs), TIMEOUT["prefill"])
     probs = resp.get("completion_probabilities") or []
-    return {"tokens": resp.get("tokens") or [p["id"] for p in probs],
+    tokens = resp.get("tokens") or [p["id"] for p in probs]
+    # As step one's load_problems: a top list at every position, each exactly n_probs long.
+    require(tokens and len(probs) == len(tokens),
+            f"QM-COMPARE: {len(probs)} probability lists for {len(tokens)} tokens")
+    short = [i for i, p in enumerate(probs) if len(qg.top_entries(p)) != n_probs]
+    require(not short, f"QM-COMPARE: not {n_probs} top entries at positions {short[:5]}")
+    return {"tokens": tokens,
             "top": [[[e["id"], e.get("logprob")] for e in qg.top_entries(p)] for p in probs],
             "content": resp.get("content", "")}
 
@@ -688,13 +856,15 @@ def perplexity(cfg: dict, build: Path, gguf: Path, text_file: Path, log: Path) -
     layout = cfg["layouts"][c["layout"]]
     cmd = [build / "bin" / "llama-perplexity", "-m", gguf, "-f", text_file, "-c", str(c["perplexity_context"]),
            *cfg["perplexity"]["flags"], *layout["flags"]]
+    idle = gpus_idle(cfg)
     proc = qg.run(cmd, env=gpu_env(layout["devices"]), log=log, timeout=TIMEOUT["perplexity"])
     match = PERPLEXITY.search(proc.stdout)
     require(match is not None, "QM-COMPARE: llama-perplexity gave no final estimate")
     facts = log_facts(proc.stdout)
     require(facts["offloaded"] and facts["offloaded"][-1][0] == facts["offloaded"][-1][1],
             "QM-SERVER: llama-perplexity did not put every layer on the GPUs")
-    return {"ppl": float(match.group(1)), "error": float(match.group(2)), "context": c["perplexity_context"]}
+    return {"ppl": float(match.group(1)), "error": float(match.group(2)), "context": c["perplexity_context"],
+            "idle_before": idle}
 
 
 @qg.locked
@@ -712,7 +882,7 @@ def cmd_compare(cfg, args) -> int:
     long_ids = filler(ids, c["long_context"] - c["n_predict"])
     text_file = run_dir / "text.txt"
     log = run_dir / "server-compare.log"
-    with step(run_dir, record, "compare") as entry:
+    with gpu_lock(), step(run_dir, record, "compare") as entry:
         text_file.write_text(ctx["text"])
         require(mf.sha256_file(text_file) == record["text"]["identity"]["sha256"], "QM-TEXT: text differs")
         runs = {}
@@ -774,6 +944,11 @@ def cmd_seal(cfg, args) -> int:
         record = load_record(run_dir)
         require(record["commit"] == qg.clean_commit(), "QM-ORDER: this checkout is not the run's commit")
         require(record["status"] in ("started", "completed"), "QM-RECORD: a failed run is not sealed")
+        # QM-INPUT before this command too: the inputs and the build the run measured.
+        _, tool, inputs, _ = gather(cfg)
+        require({k: public(v) for k, v in inputs.items()} == record["inputs"], "QM-INPUT: inputs changed")
+        require(tool["record_sha256"] == record["toolchain"]["record_sha256"],
+                "QM-TOOLS: the toolchain record changed since the run started")
         for name in ("fit", "speed", "compare"):
             require(record["steps"].get(name, {}).get("status") == "completed", f"QM-RECORD: step {name} incomplete")
         problems = sealed_problems(record, run_dir)
@@ -822,7 +997,7 @@ def table(record: dict) -> str:
                   f"{r['top5_overlap_before']} |" for r in compare["rows"]]
         lines.append("")
         lines += ["| File | Perplexity (context 4,096) |", "|---|---|"]
-        lines += [f"| {k} | {v['ppl']:.4f} ± {v['error']:.4f} |" for k, v in compare["perplexity"].items()]
+        lines += [f"| {k} | {v['ppl']:.4f} +/- {v['error']:.4f} |" for k, v in compare["perplexity"].items()]
     return "\n".join(lines)
 
 
@@ -843,6 +1018,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("speed", "compare", "seal", "table"):
         sub.add_parser(name).add_argument("--run", required=True)
     a = ap.parse_args(argv)
+    stop_on_signals()
     cfg = load_config()
     handler = {"toolchain": cmd_toolchain, "seal-reference": cmd_seal_reference, "fit": cmd_fit,
                "speed": cmd_speed, "compare": cmd_compare, "seal": cmd_seal, "table": cmd_table}[a.cmd]

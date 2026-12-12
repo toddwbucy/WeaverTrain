@@ -373,7 +373,17 @@ def test_seal_measurement(tmp_path, monkeypatch):
     monkeypatch.setattr(mg, "MEASUREMENTS", tmp_path / "manifests" / "measurements")
     monkeypatch.setattr(mg, "REPO", tmp_path)
     monkeypatch.setattr(qg, "clean_commit", lambda: record["commit"])
+    tool = {"record_sha256": "f" * 64}
+    record["toolchain"]["record_sha256"] = tool["record_sha256"]
+    mg.save_record(run_dir, record)
+    inputs = {"q8": {**record["inputs"]["q8"]}}
+    monkeypatch.setattr(mg, "gather", lambda cfg: (None, tool, inputs, None))
+    monkeypatch.setattr(mg, "public", lambda v: v)
     cfg = mg.load_config()
+    inputs["q8"]["tree_hash"] = "9" * 64
+    with pytest.raises(qg.QuantizeError, match="inputs changed"):
+        mg.cmd_seal(cfg, argparse.Namespace(run=str(run_dir)))
+    inputs["q8"]["tree_hash"] = record["inputs"]["q8"]["tree_hash"]
     (run_dir / "stray.txt").write_text("x")
     with pytest.raises(qg.QuantizeError, match="not named by the record: stray.txt"):
         mg.cmd_seal(cfg, argparse.Namespace(run=str(run_dir)))
@@ -411,3 +421,321 @@ def test_step_records_failure_and_refuses_a_retry(tmp_path):
     assert saved["status"] == "failed" and saved["steps"]["fit"]["status"] == "failed"
     with pytest.raises(qg.QuantizeError, match="failed"):
         mg.step(run_dir, saved, "speed").__enter__()
+
+
+# ------------------------------------------------------------------ stub llama-server
+
+STUB = r'''
+import json, sys, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+here = Path(__file__).parent
+control = json.loads((here / "stub.json").read_text())
+args = sys.argv[1:]
+port, ctx = int(args[args.index("--port") + 1]), int(args[args.index("-c") + 1])
+starts = here / "starts.txt"
+n = len(starts.read_text().splitlines()) if starts.exists() else 0
+with open(starts, "a") as f:
+    f.write(f"{ctx}\n")
+
+
+def say(line):
+    print(line, flush=True)
+
+
+if control.get("bind_fail_first") and n == 0:
+    say(f"couldn't bind HTTP server socket, hostname: 127.0.0.1, port: {port}")
+    sys.exit(1)
+if control.get("pinned_warning"):
+    say("ggml_cuda_host_malloc: failed to allocate 512.00 MiB of pinned memory: out of memory")
+oom_above = control.get("oom_above")
+if oom_above is not None and ctx > oom_above:
+    say("load_tensors:        CUDA0 model buffer size = 29000.00 MiB")
+    say("ggml_backend_cuda_buffer_type_alloc_buffer: allocating 33000.00 MiB on device 0: cudaMalloc failed: out of memory")
+    sys.exit(1)
+crash_above = control.get("crash_above")
+if crash_above is not None and ctx > crash_above:
+    for i in range(40):
+        say(f"load_tensors: layer {i} assigned to device CUDA0")
+    say("CUDA error: an illegal memory access was encountered")
+    sys.exit(1)
+say("load_tensors: offloaded 65/65 layers to GPU")
+say("load_tensors:        CUDA0 model buffer size = 14867.53 MiB")
+say(f"llama_kv_cache:      CUDA0 KV buffer size = {ctx / 4096 * 512:.2f} MiB")
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def send(self, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.send({"status": "ok"})
+
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        k, n_probs = req["n_predict"], req.get("n_probs", 0)
+        top = n_probs - 1 if control.get("short_top") else n_probs
+        probs = [{"id": 7, "logprob": -0.1, "top_logprobs": [{"id": 7 + j, "logprob": -0.1 * (j + 1)}
+                                                              for j in range(top)]} for _ in range(k)]
+        self.send({"tokens": [7] * k, "content": "x" * k, "completion_probabilities": probs if n_probs else [],
+                   "timings": {"prompt_n": len(req["prompt"]) - control.get("prompt_short", 0),
+                               "prompt_per_second": 900.0, "predicted_n": k, "predicted_per_second": 20.0}})
+
+
+HTTPServer(("127.0.0.1", port), H).serve_forever()
+'''
+
+
+@pytest.fixture
+def stub(tmp_path, monkeypatch):
+    """A stand-in llama-server that loads, fails or answers as told, behind the real
+    server(), probe, bisection, speed and comparison code. nvidia-smi is replaced."""
+    import sys
+
+    bin_dir = tmp_path / "build" / "bin"
+    bin_dir.mkdir(parents=True)
+    exe = bin_dir / "llama-server"
+    exe.write_text(f"#!{sys.executable}\n{STUB}")
+    exe.chmod(0o755)
+    monkeypatch.setattr(mg, "gpus_idle", lambda cfg: {"compute_apps": 0, "memory_used_mib": {"0": 1.0, "1": 1.0}})
+    monkeypatch.setattr(mg, "gpu_memory", lambda devices: [f"{devices}: 10 MiB"])
+    monkeypatch.setattr(mg, "BIND_WAIT", 0.5)
+    cfg = mg.load_config()
+    cfg["fit"].update(start=4096, step=1024, max=16384, probe_tokens=16)
+    cfg["speed"].update(n_predict=4, repeats=2)
+
+    def control(**c):
+        (bin_dir / "stub.json").write_text(json.dumps(c))
+        (bin_dir / "starts.txt").unlink(missing_ok=True)
+
+    def starts():
+        path = bin_dir / "starts.txt"
+        return [int(x) for x in path.read_text().split()] if path.exists() else []
+
+    control()
+    return cfg, tmp_path / "build", tmp_path / "m.gguf", tmp_path / "server.log", control, starts
+
+
+def run_fit(cfg, build, gguf, log):
+    row, saves = {}, []
+    mg.fit_series(cfg, build, gguf, "two", list(range(100)), log, row,
+                  lambda: saves.append(json.loads(json.dumps(row))))
+    return row, saves
+
+
+def test_fit_counts_memory_failures_as_no_and_confirms(stub):
+    cfg, build, gguf, log, control, starts = stub
+    control(oom_above=10240)
+    row, saves = run_fit(cfg, build, gguf, log)
+    assert row["max_context"] == 10240 and row["confirm"]["status"] == "completed"
+    assert row["confirm"]["prompt_tokens"] == 10240 - 8
+    failed = [p for p in row["probes"] if not p["ok"]]
+    assert failed and all(p["out_of_memory"] for p in failed)
+    assert failed[0]["buffers_mib"] == {"CUDA0 model": 29000.0} and failed[0]["gpu_memory"]
+    assert all("idle_before" in p for p in row["probes"])
+    assert len(saves) >= len(row["probes"])  # written as they happen
+    assert starts()[0] == 16384  # the maximum first
+
+
+def test_fit_stops_on_a_failure_that_is_not_memory_and_keeps_the_probes(stub):
+    cfg, build, gguf, log, control, starts = stub
+    control(crash_above=10240, pinned_warning=True)  # a survived pinned warning is not the cause
+    row, saves = {}, []
+    with pytest.raises(qg.QuantizeError, match="other than memory"):
+        mg.fit_series(cfg, build, gguf, "two", list(range(100)), log, row,
+                      lambda: saves.append(json.loads(json.dumps(row))))
+    assert row["probes"] and row["probes"][0]["ok"] is False and row["probes"][0]["out_of_memory"] is False
+    assert saves[-1]["probes"] == row["probes"]
+
+
+def test_a_pinned_warning_does_not_hide_a_real_memory_failure(stub):
+    cfg, build, gguf, log, control, starts = stub
+    control(oom_above=8192, pinned_warning=True)
+    row, _ = run_fit(cfg, build, gguf, log)
+    assert row["max_context"] == 8192
+
+
+def test_busy_cards_stop_the_fit_and_are_never_a_no(stub, monkeypatch):
+    cfg, build, gguf, log, control, starts = stub
+
+    def busy(cfg):
+        raise qg.QuantizeError("QM-SERVER: GPUs 0 and 1 are not idle")
+
+    monkeypatch.setattr(mg, "gpus_idle", busy)
+    row = {}
+    with pytest.raises(qg.QuantizeError, match="not idle"):
+        mg.fit_series(cfg, build, gguf, "two", list(range(100)), log, row, lambda: None)
+    assert not any(p.get("ok") is False for p in row["probes"]) and starts() == []
+
+
+def test_a_short_confirming_prefill_fails_with_the_result_kept(stub):
+    cfg, build, gguf, log, control, starts = stub
+    control(prompt_short=3)
+    row = {}
+    with pytest.raises(qg.QuantizeError, match="confirming prefill"):
+        mg.fit_series(cfg, build, gguf, "two", list(range(100)), log, row, lambda: None)
+    assert row["max_context"] == 16384 and row["confirm"]["status"] == "failed"
+
+
+def test_a_taken_port_starts_the_server_again(stub):
+    cfg, build, gguf, log, control, starts = stub
+    control(bind_fail_first=True)
+    row, _ = run_fit(cfg, build, gguf, log)
+    assert row["max_context"] == 16384 and len(starts()) == 3  # failed bind, probe, confirm
+
+
+def test_speed_point_checks_the_whole_prompt_every_repeat(stub):
+    cfg, build, gguf, log, control, starts = stub
+    point = mg.speed_point(cfg, build, gguf, "one", 4096, list(range(100)), log)
+    assert point["repeats"] == 2 and point["decode_tok_s"]["median"] == 20.0 and "idle_before" in point
+    control(prompt_short=1)
+    with pytest.raises(qg.QuantizeError, match="prompt tokens evaluated"):
+        mg.speed_point(cfg, build, gguf, "one", 4096, list(range(100)), log)
+
+
+def test_greedy_requires_n_probs_entries_everywhere(stub):
+    cfg, build, gguf, log, control, starts = stub
+    with mg.server(cfg, build, gguf, 4096, "two", log) as srv:
+        out = mg.greedy(srv, [1, 2, 3], 4, 5)
+        assert len(out["tokens"]) == 4 and all(len(t) == 5 for t in out["top"])
+    control(short_top=True)
+    with mg.server(cfg, build, gguf, 4096, "two", log) as srv:
+        with pytest.raises(qg.QuantizeError, match="not 5 top entries"):
+            mg.greedy(srv, [1, 2, 3], 4, 5)
+
+
+def test_the_server_is_stopped_when_the_block_fails(stub):
+    cfg, build, gguf, log, control, starts = stub
+    with pytest.raises(RuntimeError):
+        with mg.server(cfg, build, gguf, 4096, "two", log) as srv:
+            port = int(srv["base"].rsplit(":", 1)[1])
+            raise RuntimeError("boom")
+    assert not mg.port_in_use(port)
+
+
+def test_sigterm_and_sighup_end_through_systemexit():
+    import os
+    import signal
+
+    old = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        mg.stop_on_signals()
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with pytest.raises(SystemExit) as e:
+                os.kill(os.getpid(), sig)
+                import time
+                time.sleep(1)
+            assert e.value.code == 128 + sig
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
+
+
+def test_gpus_idle_reads_both_cards_and_refuses_busy_ones(monkeypatch):
+    cfg = mg.load_config()
+    answers = {"--query-compute-apps=pid,process_name,used_memory": [],
+               "--query-gpu=index,memory.used": ["0, 1 MiB", "1, 1 MiB"]}
+    calls = []
+    monkeypatch.setattr(mg, "smi", lambda args: calls.append(args) or answers[args[-1]])
+    seen = mg.gpus_idle(cfg)
+    assert seen["memory_used_mib"] == {"0": 1.0, "1": 1.0} and all(a[:2] == ["-i", "0,1"] for a in calls)
+    answers["--query-gpu=index,memory.used"] = ["0, 1 MiB", "1, 900 MiB"]
+    with pytest.raises(qg.QuantizeError, match="not idle"):
+        mg.gpus_idle(cfg)
+    answers["--query-gpu=index,memory.used"] = ["0, 1 MiB", "1, 1 MiB"]
+    answers["--query-compute-apps=pid,process_name,used_memory"] = ["123, llama-server, 30000 MiB"]
+    with pytest.raises(qg.QuantizeError, match="1 compute processes"):
+        mg.gpus_idle(cfg)
+
+
+def test_gpu_memory_asks_for_the_series_devices(monkeypatch):
+    calls = []
+    monkeypatch.setattr(mg, "smi", lambda args: calls.append(args) or [])
+    mg.gpu_memory("0")
+    assert calls[0][:2] == ["-i", "0"]
+
+
+def test_one_gpu_command_at_a_time(tmp_path, monkeypatch):
+    monkeypatch.setenv("WEAVER_TRAIN_MEASURE_STORE", str(tmp_path))
+    with mg.gpu_lock():
+        with pytest.raises(qg.QuantizeError, match="holds the GPUs"):
+            with mg.gpu_lock():
+                pass
+    with mg.gpu_lock():
+        pass
+
+
+def test_terminating_error_decides_memory_failures():
+    early_oom = "cudaMalloc failed: out of memory\n" + "\n".join(f"line {i}" for i in range(40))
+    assert not mg.log_facts(early_oom + "\nCUDA error: an illegal memory access was encountered")["out_of_memory"]
+    assert mg.log_facts("x\ny\nCUDA error: out of memory")["out_of_memory"]
+    assert not mg.log_facts("failed to allocate 512.00 MiB of pinned memory: out of memory\nCUDA error: "
+                            "an illegal memory access was encountered")["out_of_memory"]
+
+
+def test_source_identity_refuses_an_ignored_file(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    git("init", "-q", cwd=src)
+    (src / ".gitignore").write_text("*.h\n")
+    git("add", ".", cwd=src)
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "x", cwd=src)
+    cfg = {"cuda": {"commit": git("rev-parse", "HEAD", cwd=src)}}
+    mg.source_identity(cfg, src)
+    (src / "iterator.h").write_text("")
+    with pytest.raises(qg.QuantizeError, match="extra files"):
+        mg.source_identity(cfg, src)
+
+
+def test_sealed_gguf_refuses_a_writable_artifact(reference_world):
+    cfg, store, bf16, derived, ns, seen = reference_world
+    q8_dir = store / "q8-run1"
+    with pytest.raises(qg.QuantizeError, match="is writable"):
+        mg.sealed_gguf(cfg["q8"])
+    for path in [*q8_dir.iterdir(), q8_dir]:
+        path.chmod(path.stat().st_mode & ~0o222)
+    try:
+        assert mg.sealed_gguf(cfg["q8"])["tree_hash"]
+    finally:
+        q8_dir.chmod(0o755)
+
+
+def test_reference_record_names_the_link(reference_world):
+    cfg, store, bf16, derived, ns, seen = reference_world
+    assert mg.cmd_seal_reference(cfg, ns) == 0
+    link = qg.load_record(store / cfg["reference"])["steps"]["convert"]["link"]
+    assert link == {"linked": True, "nlink": 2, "source_dir": "q8-run1-cross"}
+
+
+def test_table_is_ascii(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    mg.table(finished_record(run_dir)).encode("ascii")
+
+
+def test_toolchain_names_the_nvcc_it_records(tmp_path, monkeypatch):
+    """The configure command passes the nvcc it found, so cmake cannot pick another."""
+    cfg = mg.load_config()
+    seen = []
+    monkeypatch.setattr(mg, "source_identity", lambda c, s: c["cuda"]["commit"])
+    monkeypatch.setattr(mg, "cccl_version", lambda nvcc: "3.5.0")
+    monkeypatch.setattr(mg.shutil, "which", lambda name: f"/opt/cuda/bin/{name}")
+
+    def fake_run(cmd, **k):
+        seen.append([str(c) for c in cmd])
+        raise qg.QuantizeError("stop after configure")
+
+    monkeypatch.setattr(qg, "run", fake_run)
+    (tmp_path / "tools" / "src").mkdir(parents=True)  # a kept checkout: no clone
+    with pytest.raises(qg.QuantizeError, match="stop after configure"):
+        mg.build_toolchain(cfg, tmp_path / "tools")
+    assert "-DCMAKE_CUDA_COMPILER=/opt/cuda/bin/nvcc" in seen[0]
