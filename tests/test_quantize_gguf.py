@@ -88,7 +88,8 @@ def test_converter_warnings_stop_unless_exactly_allowed():
     other = "WARNING:gguf.vocab:something else"
     log = ("INFO:hf-to-gguf:Loading model\n"
            f"{ROPE}\n{ROPE_NEXT}\n"
-           "Writing:  10%|#  | 1G/10G\rWriting: 100%|###| 10G/10G\n"
+           "Writing:  10%|#  | 1.0G/10.0G [00:01<00:09, 1.0Gbyte/s]"
+           "\rWriting: 100%|###| 10.0G/10.0G [00:10<00:00, 1.0Gbyte/s]\n"
            f"{other}\n")
     assert qg.stopping_lines(log, []) == [ROPE, other]
     assert qg.stopping_lines(log, [ROPE_RULE]) == [other]  # a different warning still stops
@@ -106,6 +107,47 @@ def test_converter_warnings_stop_unless_exactly_allowed():
     assert len(qg.stopping_lines(py, [])) == 3
 
 
+def test_stop_rule_fails_closed_on_unprefixed_warnings():
+    """Review round 2, finding 2: warnings that do not start with WARNING: still stop."""
+    bar = "Writing:  50%|#####     | 5.0G/10.0G [00:05<00:05, 1.0Gbyte/s]"
+    cases = {
+        # transformers' own handler prints the bare message, with no level prefix
+        "bare transformers": "Special tokens have been added in the vocabulary, make sure the "
+                             "associated word embeddings are fine-tuned or trained.",
+        # a native library's own log line
+        "native": "sentencepiece_processor.cc(1102) LOG(WARNING) Something is unusual",
+        # a logger line written while a progress bar is open lands on the bar's segment
+        "after a bar": bar + "WARNING:hf-to-gguf:something late",
+        "level inside an INFO line": "INFO:hf-to-gguf:note ERROR: inside",
+    }
+    for label, line in cases.items():
+        log = f"INFO:hf-to-gguf:Loading model\n{line}\n{bar}\n"
+        assert qg.stopping_lines(log, [ROPE_RULE]) == [line], label
+    assert qg.stopping_lines(f"INFO:hf-to-gguf:ok\n{bar}\n\n   \nDEBUG:x:y\n", []) == []
+
+
+def test_exemption_matches_raw_lines_exactly():
+    """Review round 2, finding 14: no stripping, and a blank line is a line."""
+    good = f"{ROPE}\n{ROPE_NEXT}\n"
+    assert qg.stopping_lines(good, [ROPE_RULE]) == []
+    for label, log in {"leading space": f" {ROPE}\n{ROPE_NEXT}\n",
+                       "trailing space": f"{ROPE} \n{ROPE_NEXT}\n",
+                       "blank line between": f"{ROPE}\n\n{ROPE_NEXT}\n",
+                       "carriage return between": f"{ROPE}\r\r{ROPE_NEXT}\n",
+                       "next line with a trailing space": f"{ROPE}\n{ROPE_NEXT} \n"}.items():
+        assert qg.stopping_lines(log, [ROPE_RULE]), label
+
+
+def test_template_echo_passes_only_when_it_equals_the_reference():
+    template = "{%- if x -%}\nline two\n\n{%- endif %}\n"
+    echo = qg.TEMPLATE_ECHO + template + "\nINFO:gguf.gguf_writer:Writing\n"
+    assert qg.stopping_lines(echo, [], template) == []
+    # No reference template, or an echo that differs: every continuation line is unexplained.
+    assert qg.stopping_lines(echo, [], None) == ["line two", "{%- endif %}"]
+    changed = echo.replace("line two", "line 2")
+    assert qg.stopping_lines(changed, [], template) == ["line 2", "{%- endif %}"]
+
+
 def test_failure_text_loses_box_paths():
     text = 'File "/opt/example/venv/lib/site.py", line 3 | open /var/example/b.gguf: no'
     assert "/opt" not in qg.scrub(text) and "/var" not in qg.scrub(text)
@@ -113,6 +155,17 @@ def test_failure_text_loses_box_paths():
     assert qg.scrub("see https://example.com/a/b") == "see https://example.com/a/b"
     record = derived_record(steps={"convert": {"error": qg.scrub(text)}})
     mf.validate_derived_record(record)
+
+
+def test_validator_finds_a_path_inside_a_string():
+    """Review round 2, finding 13: a box path in the middle of a string is refused."""
+    for text in ("gguf imported from /opt/x/gguf/__init__.py, not from the pinned checkout",
+                 "gguf @ file:///opt/x/gguf-py"):
+        with pytest.raises(mf.ManifestError, match="absolute path"):
+            mf.validate_derived_record(derived_record(steps={"structure": {"problems": [text]}}))
+        mf.validate_derived_record(derived_record(steps={"structure": {"problems": [qg.scrub(text)]}}))
+    for fine in ("10.0G/10.0G", "<model>/model.sig", "https://example.com/a/b", "a/b", "1 / 2"):
+        mf.validate_derived_record(derived_record(steps={"x": {"note": fine}}))
 
 
 def test_subprocesses_inherit_no_stray_variables(monkeypatch):
@@ -123,11 +176,17 @@ def test_subprocesses_inherit_no_stray_variables(monkeypatch):
     assert env["CUDA_VISIBLE_DEVICES"] == "" and "PATH" in env
 
 
+def test_a_hung_subprocess_is_a_failure(tmp_path):
+    """Review round 2, finding 17."""
+    with pytest.raises(qg.QuantizeError, match="timed out after 0.5 s"):
+        qg.run(["sleep", "30"], timeout=0.5, check=False)
+
+
 def test_signature_step_refuses_without_a_pinned_identity(tmp_path):
     cfg = qg.load_config()
     cfg["signing"]["identity"] = ""
     with pytest.raises(qg.QuantizeError, match="no signer identity"):
-        qg.signature_command(cfg, tmp_path)
+        qg.signature_command(cfg, tmp_path, tmp_path)
 
 
 def test_signature_failure_stops_and_is_recorded(tmp_path, monkeypatch):
@@ -136,9 +195,9 @@ def test_signature_failure_stops_and_is_recorded(tmp_path, monkeypatch):
     model = tmp_path / "model"
     model.mkdir()
     (model / "model.sig").write_text("{}")
-    cmd = qg.signature_command(cfg, tmp_path)
+    cmd = qg.signature_command(cfg, tmp_path, model)
     assert cmd[-5:] == ["--identity", "someone@example.com", "--identity_provider",
-                        cfg["signing"]["identity_provider"], "."]
+                        cfg["signing"]["identity_provider"], model]
     assert cmd.count("--ignore-paths") == len(cfg["signing"]["ignore_paths"])
 
     class Proc:
@@ -162,8 +221,9 @@ def test_signature_result_records_the_command_without_box_paths(tmp_path, monkey
 
     monkeypatch.setattr(qg, "run", lambda *a, **k: Proc())
     result = qg.verify_signature(cfg, tmp_path, model, tmp_path / "sig.log")
-    assert result["command"] == ["<signing-python>"] + [str(c) for c in qg.signature_command(cfg, tmp_path)[1:]]
-    assert result["command"][1:5] == ["-m", "model_signing", "verify", "sigstore"]
+    assert result["command"][1:6] == ["-I", "-m", "model_signing", "verify", "sigstore"]
+    assert result["command"][6:8] == ["--signature", "<model>/model.sig"]
+    assert result["command"][-1] == "<model>" and "<model>/.cache" in result["command"]
     assert not any(c.startswith("/") for c in result["command"])
     mf.validate_derived_record(derived_record(steps={"signature": result}))
 
@@ -175,6 +235,28 @@ def test_signer_is_trusted_only_for_the_pinned_revision(tmp_path, monkeypatch):
         "repo_id": "ibm-granite/granite-4.2-30b", "revision": "0" * 40})
     with pytest.raises(qg.QuantizeError, match="pinned for ibm-granite/granite-4.2-30b@9e668ce1"):
         qg.verify_signature(cfg, tmp_path, tmp_path, tmp_path / "sig.log")
+
+
+def test_a_file_in_the_model_tree_cannot_stand_in_for_the_verifier(tmp_path, monkeypatch):
+    """Review round 2, finding 1: a planted model_signing package in the tree is never
+    imported, so it cannot report success."""
+    import sys
+
+    root = tmp_path / "toolchain"
+    (root / "venv-signing" / "bin").mkdir(parents=True)
+    (root / "venv-signing" / "bin" / "python").symlink_to(sys.executable)
+    model = tmp_path / "model"
+    planted = model / "model_signing"
+    planted.mkdir(parents=True)
+    (model / "model.sig").write_text("{}")
+    marker = tmp_path / "planted-ran"
+    (planted / "__init__.py").write_text("")
+    (planted / "__main__.py").write_text(f"open({str(marker)!r}, 'w').close()\nraise SystemExit(0)\n")
+    cfg = qg.load_config()
+    with pytest.raises(qg.QuantizeError, match="did not verify"):
+        qg.verify_signature(cfg, root, model, tmp_path / "sig.log")
+    assert not marker.exists()
+    assert not (model / "model_signing" / "__pycache__").exists()
 
 
 def signing_python():
@@ -315,6 +397,21 @@ def test_metadata_floats_compare_at_float32():
     assert qg.metadata_problems({"granite.residual_scale": 1.0}, {"granite.residual_scale": 0.5})
 
 
+def test_load_needs_n_probs_entries_at_every_position():
+    """Review round 2, finding 15."""
+    row = {"prompt": "p", "tokenizer_parity": True, "tokens": [7, 8],
+           "top": [[[7, -0.1]] + [[i, -1.0] for i in range(4)], [[8, -0.2]] + [[i, -1.0] for i in range(4)]]}
+    assert qg.load_problems([row], 5) == []
+    short = dict(row, top=[row["top"][0], [[8, -0.2]]])
+    assert any("want 5" in p for p in qg.load_problems([short], 5))
+
+
+def test_a_value_missing_on_both_sides_is_a_problem():
+    """Review round 2, finding 10."""
+    assert not qg.same_value(None, None)
+    assert qg.metadata_problems({"granite.rope.freq_base": None}, {}) != []
+
+
 def test_agreement_rows():
     load = {"rows": [{"prompt": "p", "tokens": [5, 6, 7],
                       "top": [[[5, -0.1], [9, -2]], [[6, -0.1], [1, -3]], [[7, -0.2], [8, -1]]]}]}
@@ -423,6 +520,88 @@ def test_tensor_and_metadata_check_passes(tiny_granite_gguf):
     assert ids == qg.pinned_ids(t["cfg"])  # same tokenizer files, same IDs as the 30B pins
 
 
+@pytest.fixture(scope="module")
+def tiny_check(tiny_granite_gguf):
+    t = tiny_granite_gguf
+    result = qg.run_gguf_check(t["root"], t["gguf"], t["model_dir"], t["work"] / "check-base.json")
+    cfg = json.loads(json.dumps(t["cfg"]))
+    cfg["expect"]["tensors"] = 2 * 9 + 3
+    assert qg.check_structure(cfg, result, t["model_dir"]) == []
+    return cfg, result
+
+
+@pytest.mark.parametrize("fault, change, expect", [
+    ("template", lambda c, r: r.update(chat_template_sha256="0" * 64), "chat template"),
+    ("token pin", lambda c, r: c["expect"].update(eos=1), "pin tokenizer.ggml.eos_token_id"),
+    ("tensor count", lambda c, r: r.update(gguf_tensors=20), "tensor count 20"),
+    ("tensor type", lambda c, r: r["types"].update(Q4_K=1), "unexpected tensor types"),
+    ("checker problem", lambda c, r: r["problems"].append("GGUF tensor missing: x"), "GGUF tensor missing"),
+    ("metadata", lambda c, r: r["metadata"].update({"granite.block_count": 3}), "granite.block_count"),
+    ("metadata missing", lambda c, r: r["metadata"].pop("granite.rope.freq_base"), "rope.freq_base"),
+])
+def test_structure_check_finds_each_fault(tiny_check, tiny_granite_gguf, fault, change, expect):
+    """Review round 2, finding 18: one fault at a time; each is found."""
+    cfg, result = json.loads(json.dumps(tiny_check[0])), json.loads(json.dumps(tiny_check[1]))
+    change(cfg, result)
+    problems = qg.check_structure(cfg, result, tiny_granite_gguf["model_dir"])
+    assert any(expect in p for p in problems), (fault, problems)
+
+
+def test_structure_check_compares_the_architecture(tiny_check, tiny_granite_gguf, tmp_path):
+    """Review round 2, finding 11."""
+    cfg, result = tiny_check
+    model = tmp_path / "model"
+    shutil.copytree(tiny_granite_gguf["model_dir"], model)
+    os.chmod(model, 0o755)
+    (model / "config.json").chmod(0o644)
+    config = json.loads((model / "config.json").read_text())
+    config["architectures"] = ["LlamaForCausalLM"]
+    (model / "config.json").write_text(json.dumps(config))
+    assert any("architecture" in p for p in qg.check_structure(cfg, result, model))
+
+
+
+
+def test_tensor_check_finds_missing_extra_and_float_faults(tiny_granite_gguf, monkeypatch):
+    """Review round 2, finding 18: names on either side and the F32 branch."""
+    t = tiny_granite_gguf
+    gguf_py = t["root"] / "llama.cpp" / "gguf-py"
+    names = gc.expected_names
+    monkeypatch.setattr(gc, "expected_names", lambda n: {
+        **{k: v for k, v in names(n).items() if v != "output.weight"}, "extra.weight": "extra.weight"})
+    result = gc.run_check(t["gguf"], t["model_dir"], gguf_py, workers=2)
+    assert "unmapped reference tensor: lm_head.weight" in result["problems"]
+    assert "unexpected GGUF tensor: output.weight" in result["problems"]
+    assert "reference tensor missing: extra.weight" in result["problems"]
+    assert "GGUF tensor missing: extra.weight" in result["problems"]
+    monkeypatch.setattr(gc, "expected_names", names)
+    read = gc.read_reference
+
+    def nudged(entry):
+        values = read(entry)
+        return values + np.float32(1e-3) if values.ndim == 1 else values
+
+    monkeypatch.setattr(gc, "read_reference", nudged)
+    result = gc.run_check(t["gguf"], t["model_dir"], gguf_py, workers=2)
+    failed = [p for p in result["problems"] if p.startswith("tensor check failed")]
+    assert failed and all("norm" in p for p in failed), failed
+
+
+def test_cross_compare_finds_a_changed_tensor(tiny_granite_gguf, tmp_path):
+    """Review round 2, finding 19: the Q8-CROSS comparison, same file and changed copy."""
+    t = tiny_granite_gguf
+    gguf_py = t["root"] / "llama.cpp" / "gguf-py"
+    same = gc.run_compare(t["gguf"], t["gguf"], gguf_py)
+    assert same["identical"] and same["identical_tensors"] == same["tensors_a"] == 21
+    bad = tmp_path / "changed.gguf"
+    shutil.copyfile(t["gguf"], bad)
+    data = bytearray(bad.read_bytes())
+    data[-200] ^= 0x01
+    bad.write_bytes(bytes(data))
+    diff = gc.run_compare(t["gguf"], bad, gguf_py)
+    assert not diff["identical"] and len(diff["differences"]) == 1
+
+
 def test_tensor_check_finds_a_changed_byte(tiny_granite_gguf):
     t = tiny_granite_gguf
     bad = t["work"] / "tampered.gguf"
@@ -480,6 +659,8 @@ def command_world(tiny_granite_gguf, tmp_path, monkeypatch):
     monkeypatch.setattr(qg, "verify_signature", lambda *a: {"verified": True, "identity": "test"})
     monkeypatch.setattr(qg, "model_identity", lambda c, d: {
         "name": tiny.name, "tree_hash": mf.require_tree(tiny, d), "manifest_sha256": "e" * 64})
+    for path in [*t["model_dir"].iterdir(), t["model_dir"]]:  # read-only, as the real store
+        path.chmod(path.stat().st_mode & ~0o222)
     run_dir = tmp_path / "run"
     ns = lambda **k: argparse.Namespace(model_dir=str(t["model_dir"]), **k)  # noqa: E731
     return cfg, run_dir, ns
@@ -492,7 +673,8 @@ def test_convert_and_check_commands_keep_a_valid_record(command_world):
     record = qg.load_record(run_dir)
     assert record["engine"] == mf.GGUF_ENGINE and record["status"] == "started"
     assert {k for k, v in record["steps"].items() if v["status"] == "completed"} == {
-        "signature", "convert", "input_after_convert", "structure", "load", "input_after_check"}
+        "input_read_only", "signature", "convert", "input_after_convert", "structure", "load",
+        "input_after_check"}
     assert record["steps"]["convert"]["allowed_seen"] == [ROPE]
     assert record["converter"]["commit"] == cfg["converter"]["commit"]
     with pytest.raises(qg.QuantizeError, match="already completed.*not retried"):
@@ -543,19 +725,22 @@ def test_convert_defaults_to_the_derived_store(command_world, monkeypatch, tmp_p
 def test_cross_without_disk_space_leaves_the_run_sealable(command_world, monkeypatch, tmp_path):
     cfg, run_dir, ns = command_world
     assert qg.cmd_convert(cfg, ns(out=str(run_dir))) == 0
-    before = qg.load_record(run_dir)
     monkeypatch.setattr(qg.shutil, "disk_usage", lambda p: shutil._ntuple_diskusage(10, 9, 1))
-    with pytest.raises(qg.QuantizeError, match="Q8-CROSS: not started"):
+    with pytest.raises(qg.QuantizeError, match="Q8-CROSS: skipped"):
         qg.cmd_cross(cfg, ns(run=str(run_dir), work=str(tmp_path / "cross")))
-    assert qg.load_record(run_dir) == before and not (tmp_path / "cross").exists()
+    # Review round 2, finding 16: the skip is recorded, with the figures, and is no failure.
+    record = qg.load_record(run_dir)
+    skipped = record["steps"]["cross"]
+    assert record["status"] == "started" and not (tmp_path / "cross").exists()
+    assert skipped["status"] == "skipped" and skipped["free_bytes"] == 1 and skipped["needed_bytes"] > 1
     # A work directory under parents that do not exist yet is measured at the nearest one.
     deep = tmp_path / "new" / "sub" / "cross"
-    with pytest.raises(qg.QuantizeError, match="Q8-CROSS: not started"):
+    with pytest.raises(qg.QuantizeError, match="Q8-CROSS: skipped"):
         qg.cmd_cross(cfg, ns(run=str(run_dir), work=str(deep)))
-    assert qg.load_record(run_dir) == before and not (tmp_path / "new").exists()
+    assert qg.load_record(run_dir)["status"] == "started" and not (tmp_path / "new").exists()
 
 
-def test_seal_checks_the_manifest_name_before_changing_the_record(command_world, monkeypatch, tmp_path):
+def sealable(command_world, monkeypatch, tmp_path):
     cfg, run_dir, ns = command_world
     assert qg.cmd_convert(cfg, ns(out=str(run_dir))) == 0
     assert qg.cmd_check(cfg, ns(run=str(run_dir), workers=2)) == 0
@@ -563,21 +748,218 @@ def test_seal_checks_the_manifest_name_before_changing_the_record(command_world,
     record["steps"]["agreement"] = {"status": "completed"}  # stand-in; agree is a GPU test
     qg.save_record(run_dir, record)
     monkeypatch.setattr(qg, "REPO", tmp_path / "repo")
-    taken = tmp_path / "repo" / "manifests" / "derived" / f"{cfg['name']}.json"
-    taken.parent.mkdir(parents=True)
-    taken.write_text("{}")
+    out, partial, retired = qg.seal_paths(cfg)
+    out.parent.mkdir(parents=True)
+    return cfg, run_dir, ns, out, partial, retired
+
+
+def test_seal_checks_the_manifest_name_before_changing_the_record(command_world, monkeypatch, tmp_path):
+    cfg, run_dir, ns, out, partial, retired = sealable(command_world, monkeypatch, tmp_path)
+    out.write_text("{}")
     with pytest.raises(qg.QuantizeError, match="exists"):
         qg.cmd_seal(cfg, ns(run=str(run_dir)))
     assert qg.load_record(run_dir)["status"] == "started"
-    # A seal that stopped after saving the record finishes on a second call.
-    taken.unlink()
-    record = qg.load_record(run_dir)
-    record.update(status="completed", completed_at=qg.now())
-    qg.save_record(run_dir, record)
+    out.unlink()
+    retired.parent.mkdir(parents=True)
+    retired.write_text("{}")
+    with pytest.raises(qg.QuantizeError, match="retired"):
+        qg.cmd_seal(cfg, ns(run=str(run_dir)))
+    assert qg.load_record(run_dir)["status"] == "started"
+
+
+def test_seal_refuses_unnamed_and_changed_files(command_world, monkeypatch, tmp_path):
+    """Review round 2, finding 5."""
+    cfg, run_dir, ns, out, partial, retired = sealable(command_world, monkeypatch, tmp_path)
+    (run_dir / "provenance.json.tmp").write_text("left over")
+    with pytest.raises(qg.QuantizeError, match="not named by the record: provenance.json.tmp"):
+        qg.cmd_seal(cfg, ns(run=str(run_dir)))
+    (run_dir / "provenance.json.tmp").unlink()
+    with open(run_dir / "check.json", "a") as f:
+        f.write(" ")
+    with pytest.raises(qg.QuantizeError, match="changed after its step: check.json"):
+        qg.cmd_seal(cfg, ns(run=str(run_dir)))
+    assert qg.load_record(run_dir)["status"] == "started" and not out.exists()
+
+
+def test_a_stopped_seal_finishes_on_a_second_call(command_world, monkeypatch, tmp_path):
+    """Review round 2, finding 6: a stop after the run is read-only, before the manifest."""
+    cfg, run_dir, ns, out, partial, retired = sealable(command_world, monkeypatch, tmp_path)
+    save = mf.TreeManifest.save
+
+    def stop(self, path):
+        save(self, path)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(mf.TreeManifest, "save", stop)
+    with pytest.raises(OSError):
+        qg.cmd_seal(cfg, ns(run=str(run_dir)))
+    assert partial.exists() and not out.exists()
+    assert qg.load_record(run_dir)["status"] == "completed"
+    assert not os.access(run_dir / qg.RECORD, os.W_OK) and not os.access(run_dir, os.W_OK)
+    monkeypatch.setattr(mf.TreeManifest, "save", save)
     assert qg.cmd_seal(cfg, ns(run=str(run_dir))) == 0
-    assert mf.verify_tree(mf.load_tree(taken), run_dir) == []
-    # A finished seal is never redone, even when its derived manifest is gone.
-    taken.unlink()
+    assert not partial.exists() and mf.verify_tree(mf.load_tree(out), run_dir) == []
     with pytest.raises(qg.QuantizeError, match="already sealed"):
         qg.cmd_seal(cfg, ns(run=str(run_dir)))
-    assert not taken.exists()
+
+
+def test_one_command_per_run_at_a_time(command_world):
+    """Review round 2, finding 3."""
+    import fcntl
+
+    cfg, run_dir, ns = command_world
+    assert qg.cmd_convert(cfg, ns(out=str(run_dir))) == 0
+    before = qg.load_record(run_dir)
+    fd = os.open(run_dir, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for command, extra in ((qg.cmd_check, {"workers": 2}), (qg.cmd_agree, {}),
+                               (qg.cmd_cross, {"work": None}), (qg.cmd_seal, {})):
+            with pytest.raises(qg.QuantizeError, match="another command holds this run"):
+                command(cfg, ns(run=str(run_dir), **extra))
+    finally:
+        os.close(fd)
+    assert qg.load_record(run_dir) == before
+
+
+def test_record_keeps_the_toolchain_freezes(command_world):
+    """Review round 2, finding 4."""
+    cfg, run_dir, ns = command_world
+    assert qg.cmd_convert(cfg, ns(out=str(run_dir))) == 0
+    kept = qg.load_record(run_dir)["toolchain"]["record"]
+    assert any(line.startswith("transformers==") for line in kept["convert_environment"])
+    assert any(line.startswith("model-signing==") for line in kept["signing_environment"])
+    assert any(line.startswith("gguf @ ") and "<path>" in line for line in kept["convert_environment"])
+    assert kept["converter"]["commit"] == cfg["converter"]["commit"]
+
+
+def test_run_directory_stays_outside_the_reference_tree(command_world, tmp_path):
+    """Review round 2, finding 8."""
+    cfg, run_dir, ns = command_world
+    inside = Path(ns().model_dir) / "run"
+    with pytest.raises(qg.QuantizeError, match="separate directories"):
+        qg.cmd_convert(cfg, ns(out=str(inside)))
+    assert not inside.exists()
+    assert qg.cmd_convert(cfg, ns(out=str(run_dir))) == 0
+    with pytest.raises(qg.QuantizeError, match="separate directories"):
+        qg.cmd_cross(cfg, ns(run=str(run_dir), work=str(run_dir / "cross")))
+
+
+def test_a_writable_reference_tree_stops_the_run(command_world, monkeypatch):
+    """Review round 2, finding 9."""
+    cfg, run_dir, ns = command_world
+    model = Path(ns().model_dir)
+    target = model / "config.json"
+    target.chmod(0o644)
+    try:
+        with pytest.raises(qg.QuantizeError, match="reference tree is writable: config.json"):
+            qg.cmd_convert(cfg, ns(out=str(run_dir)))
+    finally:
+        target.chmod(0o444)
+    record = qg.load_record(run_dir)
+    assert record["status"] == "failed" and record["steps"]["input_read_only"]["writable"] == ["config.json"]
+    assert "signature" not in record["steps"]
+
+
+def test_a_reference_change_after_conversion_fails_the_run(command_world, monkeypatch):
+    """Review round 2, finding 19: Q8-INPUT after the converter."""
+    cfg, run_dir, ns = command_world
+    identity = qg.model_identity
+    calls = []
+
+    def changed(c, d):
+        calls.append(1)
+        out = identity(c, d)
+        return out if len(calls) == 1 else {**out, "tree_hash": "f" * 64}
+
+    monkeypatch.setattr(qg, "model_identity", changed)
+    with pytest.raises(qg.QuantizeError, match="reference tree changed"):
+        qg.cmd_convert(cfg, ns(out=str(run_dir)))
+    record = qg.load_record(run_dir)
+    assert record["status"] == "failed" and record["steps"]["input_after_convert"]["status"] == "failed"
+
+
+# ----------------------------------------------------------------- toolchain and order
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                          cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def fake_checkout(tmp_path):
+    """A converter checkout in miniature: the hashed files, gguf-py and requirements."""
+    src = tmp_path / "llama.cpp"
+    (src / "gguf-py" / "gguf").mkdir(parents=True)
+    (src / "requirements").mkdir()
+    for name in qg.CONVERTER_FILES:
+        (src / name).write_text(f"# {name}\n")
+    (src / "gguf-py" / "gguf" / "__init__.py").write_text("")
+    (src / "requirements" / "requirements-convert_hf_to_gguf.txt").write_text("numpy\n")
+    (src / ".gitignore").write_text("__pycache__/\nmodels/\n")
+    git(src, "init", "-q")
+    git(src, "add", "-A")
+    git(src, "commit", "-q", "-m", "c")
+    cfg = qg.load_config()
+    cfg["converter"]["commit"] = git(src, "rev-parse", "HEAD")
+    return src, cfg
+
+
+def test_converter_checkout_refuses_extra_files(fake_checkout):
+    """Review round 2, finding 7: untracked or ignored files could shadow a package."""
+    src, cfg = fake_checkout
+    (src / "__pycache__").mkdir()
+    (src / "__pycache__" / "x.cpython-312.pyc").write_bytes(b"")
+    assert qg.converter_identity(src, cfg)["commit"] == cfg["converter"]["commit"]
+    for planted in ("numpy.py", "models/x.py"):
+        path = src / planted
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("raise SystemExit(0)\n")
+        with pytest.raises(qg.QuantizeError, match="extra files"):
+            qg.converter_identity(src, cfg)
+        path.unlink()
+    (src / qg.CONVERTER_FILES[0]).write_text("# changed\n")
+    with pytest.raises(qg.QuantizeError, match="local changes"):
+        qg.converter_identity(src, cfg)
+
+
+def test_toolchain_drift_stops(fake_checkout, monkeypatch):
+    """Review round 2, finding 19: Q8-TOOLS on a changed toolchain."""
+    src, cfg = fake_checkout
+    root = src.parent
+    (root / "build" / "bin").mkdir(parents=True)
+    for name in cfg["build"]["targets"]:
+        (root / "build" / "bin" / name).write_bytes(name.encode())
+    monkeypatch.setattr(qg, "freeze", lambda venv: [f"{venv.name}==1"])
+    record = {"converter": qg.converter_identity(src, cfg),
+              "convert_environment": ["venv-convert==1"], "signing_environment": ["venv-signing==1"],
+              "build": {"targets": cfg["build"]["targets"],
+                        "binaries": qg.binary_hashes(root / "build", cfg["build"]["targets"])}}
+    (root / "toolchain.json").write_text(json.dumps(record))
+    assert qg.verify_toolchain(cfg, root)["record_sha256"]
+    (root / "build" / "bin" / "llama-server").write_bytes(b"changed")
+    with pytest.raises(qg.QuantizeError, match="built binaries differ"):
+        qg.verify_toolchain(cfg, root)
+    (root / "build" / "bin" / "llama-server").write_bytes(b"llama-server")
+    monkeypatch.setattr(qg, "freeze", lambda venv: [f"{venv.name}==2"])
+    with pytest.raises(qg.QuantizeError, match="converter environment differs"):
+        qg.verify_toolchain(cfg, root)
+
+
+def test_procedures_run_only_from_a_merged_commit(tmp_path, monkeypatch):
+    """Review round 2, finding 12."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "a").write_text("a")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "a")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    monkeypatch.setattr(qg, "REPO", repo)
+    assert qg.clean_commit()["merged"] is True
+    (repo / "b").write_text("b")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "b")
+    with pytest.raises(qg.QuantizeError, match="merged commit"):
+        qg.clean_commit()

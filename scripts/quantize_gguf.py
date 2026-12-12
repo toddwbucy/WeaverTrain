@@ -9,20 +9,22 @@ Nothing in this file loads the reference model except ``agree``, which uses the
 Commands (all locations come from .env; every output directory must be new)::
 
     quantize_gguf.py toolchain                 # Q8-TOOLS: clone, environments, CPU build
-    quantize_gguf.py convert --out DIR         # Q8-INPUT, Q8-SIGN, Q8-CONVERT
+    quantize_gguf.py convert [--out DIR]       # Q8-INPUT, Q8-SIGN, Q8-CONVERT
     quantize_gguf.py check --run DIR           # Q8-CHECK and Q8-LOAD (CPU only)
     quantize_gguf.py agree --run DIR           # Q8-AGREE (python-hf bf16, GPUs)
-    quantize_gguf.py cross --run DIR --work DIR  # Q8-CROSS (bf16, then llama-quantize)
-    quantize_gguf.py seal --run DIR            # verify, manifest, read-only
+    quantize_gguf.py cross --run DIR [--work DIR]  # Q8-CROSS (bf16, then llama-quantize)
+    quantize_gguf.py seal --run DIR            # verify, read-only, then the manifest
 
 Any failure stops the command and keeps the record with ``status: failed``.
-Nothing retries, changes the output type or skips a tensor.
+Nothing retries, changes the output type or skips a tensor. One command runs on a run at
+a time (a lock on the run directory), and only from a clean commit merged into main.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -32,6 +34,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import urllib.error
@@ -46,21 +49,34 @@ CONFIG = REPO / "config" / "gguf-q8.toml"
 CHECKER = REPO / "scripts" / "gguf_check.py"
 RECORD = "provenance.json"
 CONVERTER_FILES = ("convert_hf_to_gguf.py", "convert_lora_to_gguf.py")
-LOG_LEVELS = ("WARNING", "ERROR", "CRITICAL")
-# Python's warnings module and exception lines: "<file>:<n>: UserWarning: ...", "ValueError: ..."
+# Q8-CONVERT fails closed: a converter output line passes only in one of these forms.
+LOGGER_LINE = re.compile(r"^(INFO|DEBUG):[\w.\-]+:")
+PROGRESS_BAR = re.compile(r"^[\w .\-]+:\s+\d{1,3}%\|[^|]*\| \S+/\S+ \[[^\]]*\]\s*$")
+TEMPLATE_ECHO = "INFO:gguf.vocab:Setting chat_template to "
+# A level marker or a Python warning or exception anywhere in a line stops it.
+LEVEL_MARKER = re.compile(r"\b(WARNING|ERROR|CRITICAL):")
 PY_WARNING = re.compile(r"\b\w*(Warning|Error|Exception):")
+# Generous limits per kind of subprocess; a hung child is a failure (seconds).
+TIMEOUT = {"git": 3600, "pip": 7200, "build": 14400, "short": 600, "sign": 7200,
+           "convert": 43200, "check": 43200, "quantize": 21600}
 
 
 class QuantizeError(Exception):
     """A Q8 step-one rule failed. The procedure stops."""
 
 
-ABSOLUTE_PATH = re.compile(r"(?<![\w.<:/])/[^\s:'\"|,)]+")
-
-
 def scrub(text: str) -> str:
     """Replace absolute paths so a record never carries a box path (Q8-RECORD)."""
-    return ABSOLUTE_PATH.sub("<path>", text)
+    return mf.ABSOLUTE_PATH.sub("<path>", text)
+
+
+def scrub_all(value):
+    """scrub() every string in a JSON-like value."""
+    if isinstance(value, dict):
+        return {k: scrub_all(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub_all(v) for v in value]
+    return scrub(value) if isinstance(value, str) else value
 
 
 def require(condition, reason: str) -> None:
@@ -84,10 +100,17 @@ def env_dir(var: str) -> Path:
     return Path(value)
 
 
-def run(cmd: list, *, cwd=None, env=None, log: Path | None = None, check=True) -> subprocess.CompletedProcess:
-    """Run a command; keep its combined output in ``log`` when given."""
-    proc = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, text=True,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+def run(cmd: list, *, cwd=None, env=None, log: Path | None = None, check=True,
+        timeout: float = TIMEOUT["short"]) -> subprocess.CompletedProcess:
+    """Run a command; keep its combined output in ``log`` when given. A timeout is a failure."""
+    try:
+        proc = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, text=True, timeout=timeout,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except subprocess.TimeoutExpired as e:
+        if log is not None and e.output:
+            with open(log, "a") as f:
+                f.write(e.output if isinstance(e.output, str) else e.output.decode(errors="replace"))
+        raise QuantizeError(f"command timed out after {timeout:g} s: {Path(str(cmd[0])).name}") from e
     if log is not None:
         with open(log, "a") as f:
             f.write(proc.stdout)
@@ -108,7 +131,8 @@ def cpu_env() -> dict:
     by a download tool) cannot change or add warnings to the converter's output.
     """
     env = {k: os.environ[k] for k in SUBPROCESS_ENV if k in os.environ}
-    env.update(CUDA_VISIBLE_DEVICES="", HF_HUB_OFFLINE="1", PYTHONNOUSERSITE="1")
+    env.update(CUDA_VISIBLE_DEVICES="", HF_HUB_OFFLINE="1", PYTHONNOUSERSITE="1",
+               PYTHONDONTWRITEBYTECODE="1")
     return env
 
 
@@ -130,8 +154,15 @@ def converter_identity(src: Path, cfg: dict) -> dict:
     rev = run(["git", "-C", src, "rev-parse", "HEAD"]).stdout.strip()
     require(rev == cfg["converter"]["commit"],
             f"Q8-TOOLS: converter checkout is at {rev}, not {cfg['converter']['commit']}")
-    dirty = run(["git", "-C", src, "status", "--porcelain", "--untracked-files=no"]).stdout.strip()
-    require(not dirty, "Q8-TOOLS: converter checkout has local changes")
+    # The converter runs as a script from this checkout, so its directory is first on
+    # sys.path: an untracked or ignored file there could shadow a pinned package. Only
+    # Python's own __pycache__ folders are allowed.
+    status = run(["git", "-C", src, "status", "--porcelain", "--untracked-files=all",
+                  "--ignored=matching"], timeout=TIMEOUT["git"]).stdout.splitlines()
+    extra = [line for line in status
+             if not (line.startswith("!! ") and "__pycache__/" in f"/{line[3:]}")]
+    require(not extra, f"Q8-TOOLS: converter checkout has local changes or extra files: "
+            f"{' | '.join(extra[:5])}")
     gguf_py = mf.build_tree(src / "gguf-py", "derived", "gguf-py")
     return {"repository": cfg["converter"]["repository"], "commit": rev, "tag": cfg["converter"]["tag"],
             "files": {name: mf.sha256_file(src / name) for name in CONVERTER_FILES},
@@ -161,27 +192,30 @@ def prepare_toolchain(cfg: dict, root: Path) -> dict:
     root.mkdir(parents=True)
     log = p["log"]
     conv, build = cfg["converter"], cfg["build"]
-    run(["git", "clone", "--filter=blob:none", "--no-checkout", conv["repository"], p["src"]], log=log)
-    run(["git", "-C", p["src"], "checkout", "--detach", conv["commit"]], log=log)
+    run(["git", "clone", "--filter=blob:none", "--no-checkout", conv["repository"], p["src"]], log=log,
+        timeout=TIMEOUT["git"])
+    run(["git", "-C", p["src"], "checkout", "--detach", conv["commit"]], log=log, timeout=TIMEOUT["git"])
     identity = converter_identity(p["src"], cfg)
 
     # The requirements file is written for pip (extra index URLs, best match across them),
     # so pip installs it, as upstream documents. uv only provides the interpreter.
-    run(["uv", "venv", "--seed", "--python", conv["python"], p["convert_venv"]], log=log)
+    run(["uv", "venv", "--seed", "--python", conv["python"], p["convert_venv"]], log=log, timeout=TIMEOUT["pip"])
     py = venv_python(p["convert_venv"])
-    run([py, "-m", "pip", "install", "--no-input", "-r", p["src"] / conv["requirements"]], log=log)
-    run([py, "-m", "pip", "install", "--no-input", "--no-deps", p["src"] / "gguf-py"], log=log)
-    run(["uv", "venv", "--seed", "--python", conv["python"], p["signing_venv"]], log=log)
+    run([py, "-m", "pip", "install", "--no-input", "-r", p["src"] / conv["requirements"]], log=log,
+        timeout=TIMEOUT["pip"])
+    run([py, "-m", "pip", "install", "--no-input", "--no-deps", p["src"] / "gguf-py"], log=log,
+        timeout=TIMEOUT["pip"])
+    run(["uv", "venv", "--seed", "--python", conv["python"], p["signing_venv"]], log=log, timeout=TIMEOUT["pip"])
     run([venv_python(p["signing_venv"]), "-m", "pip", "install", "--no-input", cfg["signing"]["package"],
-         *cfg["signing"]["extra_packages"]], log=log)
+         *cfg["signing"]["extra_packages"]], log=log, timeout=TIMEOUT["pip"])
 
     env = cpu_env()
     env.update(CC=build["cc"], CXX=build["cxx"])
     run(["cmake", "-S", p["src"], "-B", p["build"], f"-DCMAKE_BUILD_TYPE={build['build_type']}",
-         *build["cmake_flags"]], env=env, log=log)
+         *build["cmake_flags"]], env=env, log=log, timeout=TIMEOUT["build"])
     jobs = str(os.cpu_count() or 1)
     run(["cmake", "--build", p["build"], "--config", build["build_type"], "-j", jobs,
-         "--target", *build["targets"]], env=env, log=log)
+         "--target", *build["targets"]], env=env, log=log, timeout=TIMEOUT["build"])
 
     record = {
         "converter": identity,
@@ -221,15 +255,17 @@ def verify_toolchain(cfg: dict, root: Path) -> dict:
 # ---------------------------------------------------------------------- signature
 
 
-def signature_command(cfg: dict, root: Path) -> list:
+def signature_command(cfg: dict, root: Path, model_dir: Path) -> list:
+    """The verifier, isolated (-I): neither the working directory nor the model tree is on
+    its import path, so no file in the tree can stand in for the pinned package."""
     sign = cfg["signing"]
     require(bool(sign.get("identity")),
             "Q8-SIGN: no signer identity is pinned in config/gguf-q8.toml (open operator ruling)")
-    cmd = [venv_python(tool_paths(root)["signing_venv"]), "-m", "model_signing", "verify", "sigstore",
-           "--signature", "model.sig"]
+    cmd = [venv_python(tool_paths(root)["signing_venv"]), "-I", "-m", "model_signing", "verify", "sigstore",
+           "--signature", model_dir / "model.sig"]
     for path in sign["ignore_paths"]:
-        cmd += ["--ignore-paths", path]
-    return cmd + ["--identity", sign["identity"], "--identity_provider", sign["identity_provider"], "."]
+        cmd += ["--ignore-paths", model_dir / path]
+    return cmd + ["--identity", sign["identity"], "--identity_provider", sign["identity_provider"], model_dir]
 
 
 def model_source(cfg: dict) -> dict:
@@ -248,10 +284,11 @@ def verify_signature(cfg: dict, root: Path, model_dir: Path, log: Path) -> dict:
             source.get("revision") == sign.get("revision"),
             f"Q8-SIGN: the signer is pinned for {sign.get('repository')}@{sign.get('revision')}, "
             f"not {source.get('repo_id')}@{source.get('revision')}")
-    cmd = signature_command(cfg, root)
-    proc = run(cmd, cwd=model_dir, env=cpu_env(), log=log, check=False)
+    cmd = signature_command(cfg, root, model_dir)
+    with tempfile.TemporaryDirectory(prefix="q8-sign-") as neutral:  # never the model tree
+        proc = run(cmd, cwd=neutral, env=cpu_env(), log=log, check=False, timeout=TIMEOUT["sign"])
     result = {"tool": cfg["signing"]["package"], "extra_packages": cfg["signing"]["extra_packages"],
-              "command": ["<signing-python>", *[str(c) for c in cmd[1:]]],
+              "command": ["<signing-python>", *[str(c).replace(str(model_dir), "<model>") for c in cmd[1:]]],
               "repository": sign["repository"], "revision": sign["revision"],
               "identity": cfg["signing"]["identity"],
               "identity_provider": cfg["signing"]["identity_provider"],
@@ -259,6 +296,8 @@ def verify_signature(cfg: dict, root: Path, model_dir: Path, log: Path) -> dict:
               "signature_sha256": mf.sha256_file(model_dir / "model.sig"),
               "returncode": proc.returncode, "verified": proc.returncode == 0,
               "output_tail": [scrub(line) for line in proc.stdout.strip().splitlines()[-3:]]}
+    if log.is_file():
+        result["log_sha256"] = mf.sha256_file(log)
     require(result["verified"], f"Q8-SIGN: model.sig did not verify: {' | '.join(result['output_tail'])}")
     return result
 
@@ -267,8 +306,9 @@ def verify_signature(cfg: dict, root: Path, model_dir: Path, log: Path) -> dict:
 
 
 def log_lines(text: str) -> list[str]:
-    """Logical lines, with progress-bar carriage returns split out."""
-    return [part.strip() for line in text.splitlines() for part in line.split("\r") if part.strip()]
+    """The raw output lines: split at every newline and carriage return, nothing stripped,
+    blank lines kept, so the exact-text rules see exactly what the converter wrote."""
+    return re.split(r"\r\n|\n|\r", text)
 
 
 def exempt_at(lines: list[str], i: int, allowed: list[dict]) -> bool:
@@ -277,15 +317,36 @@ def exempt_at(lines: list[str], i: int, allowed: list[dict]) -> bool:
     return any(lines[i] == a["line"] and nxt == a["next"] for a in allowed)
 
 
-def stopping_lines(text: str, allowed: list[dict]) -> list[str]:
-    """Q8-CONVERT: converter lines at WARNING or above, except exactly allowed ones."""
+def template_lines(lines: list[str], template: str | None) -> set[int]:
+    """The lines of the converter's echo of the chat template, if they equal the reference
+    template line for line. Any other continuation lines stay unexplained and stop."""
+    if not template:
+        return set()
+    want = template.split("\n")
+    out = set()
+    for i, line in enumerate(lines):
+        if line.startswith(TEMPLATE_ECHO):
+            echo = [line[len(TEMPLATE_ECHO):], *lines[i + 1:i + len(want)]]
+            if echo == want:
+                out.update(range(i + 1, i + len(want)))
+    return out
+
+
+def stopping_lines(text: str, allowed: list[dict], template: str | None = None) -> list[str]:
+    """Q8-CONVERT, fail closed: every line that is not a logger line at INFO or DEBUG, a
+    progress bar, a blank line or the reference template's echo stops the procedure, and
+    so does any line with a level marker or a Python warning or exception in it, unless an
+    allowed entry exempts it by its exact text and the exact line after it."""
     lines = log_lines(text)
+    echo = template_lines(lines, template)
     out = []
     for i, line in enumerate(lines):
-        level = line.split(":", 1)[0]
-        if level in LOG_LEVELS or line.startswith("Traceback") or PY_WARNING.search(line):
-            if not exempt_at(lines, i, allowed):
-                out.append(line)
+        if i in echo or exempt_at(lines, i, allowed):
+            continue
+        known = not line.strip() or LOGGER_LINE.match(line) or PROGRESS_BAR.match(line)
+        if (not known or LEVEL_MARKER.search(line) or PY_WARNING.search(line)
+                or line.startswith("Traceback")):
+            out.append(line)
     return out
 
 
@@ -303,7 +364,7 @@ def run_converter(cfg: dict, root: Path, model_dir: Path, out_file: Path, outtyp
            "--outtype", outtype, "--outfile", out_file]
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     t0 = time.monotonic()
-    proc = run(cmd, env=cpu_env(), log=log, check=False)
+    proc = run(cmd, env=cpu_env(), log=log, check=False, timeout=TIMEOUT["convert"])
     wall = time.monotonic() - t0
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     allowed = list(cfg["converter"]["allowed_warnings"])
@@ -314,7 +375,8 @@ def run_converter(cfg: dict, root: Path, model_dir: Path, out_file: Path, outtyp
               "peak_rss_kib": after.ru_maxrss,
               "allowed_warnings": allowed,
               "allowed_seen": exempted_lines(proc.stdout, allowed),
-              "stopping_lines": [scrub(line) for line in stopping_lines(proc.stdout, allowed)],
+              "stopping_lines": [scrub(line) for line in
+                                 stopping_lines(proc.stdout, allowed, reference_template_text(model_dir))],
               "log_sha256": mf.sha256_file(log)}
     if out_file.is_file():
         result["output"] = {"file": out_file.name, "size": out_file.stat().st_size,
@@ -337,7 +399,10 @@ def new_record(cfg: dict, tool: dict, source: dict) -> dict:
     return {"schema": mf.DERIVED_SCHEMA, "engine": cfg["engine"], "kind": "gguf-model",
             "name": cfg["name"], "input": source, "converter": tool["converter"],
             "toolchain": {"record_sha256": tool["record_sha256"], "build": tool["build"],
-                          "python": tool["python"]},
+                          "python": tool["python"],
+                          # Q8-TOOLS: the whole toolchain record, freezes included, sealed
+                          # with the run, so it outlives the toolchain directory.
+                          "record": scrub_all({k: v for k, v in tool.items() if k != "record_sha256"})},
             "spu": dict(cfg["spu"]), "config_sha256": cfg["_sha256"],
             "commit": mf.git_commit(REPO), "created_at": now(), "steps": {}, "status": "started"}
 
@@ -369,7 +434,7 @@ def step(run_dir: Path, record: dict, name: str):
     require(record.get("status") != "failed",
             f"this run has a failed step; it is not retried (start a new run directory)")
     require(record.get("status") != "completed", "this run is sealed; it takes no further steps")
-    require(name not in record["steps"],
+    require(name not in record["steps"] or record["steps"][name].get("status") == "skipped",
             f"step {name} already {record['steps'].get(name, {}).get('status')} in this run; it is not retried")
     entry = {"status": "started", "started_at": now()}
     record["steps"][name] = entry
@@ -385,11 +450,44 @@ def step(run_dir: Path, record: dict, name: str):
     save_record(run_dir, record)
 
 
+@contextlib.contextmanager
+def run_lock(run_dir: Path):
+    """One command per run at a time: an exclusive lock on the run directory itself, held
+    for the whole command. A second command on the run stops at once."""
+    fd = os.open(run_dir, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as e:
+            raise QuantizeError("another command holds this run; one command per run at a time") from e
+        yield
+    finally:
+        os.close(fd)
+
+
+def locked(command):
+    """Run a command on --run under the run's lock; the record is read inside the lock."""
+    def wrapper(cfg, args):
+        run_dir = Path(args.run)
+        require(run_dir.is_dir(), f"no run directory: {run_dir.name}")
+        with run_lock(run_dir):
+            return command(cfg, args)
+    wrapper.__name__ = command.__name__
+    wrapper.__doc__ = command.__doc__
+    return wrapper
+
+
 def clean_commit() -> dict:
+    """Q8-ORDER: a clean checkout whose commit is merged (reachable from origin/main)."""
     commit = mf.git_commit(REPO)
     require(isinstance(commit.get("rev"), str) and commit.get("dirty") is False,
             "Q8-ORDER: procedures run only from a known clean commit")
-    return commit
+    merged = subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", "origin/main"], cwd=REPO,
+                            capture_output=True, text=True, timeout=TIMEOUT["short"])
+    require(merged.returncode in (0, 1),
+            f"Q8-ORDER: cannot tell whether this commit is merged: {scrub(merged.stderr.strip())}")
+    require(merged.returncode == 0, "Q8-ORDER: procedures run only from a merged commit (in origin/main)")
+    return {**commit, "merged": True}
 
 
 # ---------------------------------------------------------------------- checks
@@ -444,6 +542,8 @@ def pinned_ids(cfg: dict) -> dict:
 
 
 def same_value(want, have) -> bool:
+    if want is None:  # a value the reference does not give is a problem in itself
+        return False
     if isinstance(want, float) or isinstance(have, float):
         import numpy as np
 
@@ -461,18 +561,31 @@ def run_gguf_check(root: Path, gguf_path: Path, model_dir: Path, out: Path, work
     p = tool_paths(root)
     proc = run([venv_python(p["convert_venv"]), "-I", CHECKER, "check", "--gguf", gguf_path,
                 "--reference", model_dir, "--gguf-py", p["src"] / "gguf-py", "--out", out,
-                "--workers", workers], env=cpu_env(), check=False)
-    require(out.is_file(), f"Q8-CHECK: the checker wrote no result ({proc.returncode}): {proc.stdout[-500:]}")
+                "--workers", workers], env=cpu_env(), check=False, timeout=TIMEOUT["check"])
+    require(out.is_file(), f"Q8-CHECK: the checker wrote no result ({proc.returncode}): {scrub(proc.stdout[-500:])}")
     return json.loads(out.read_text())
 
 
-def reference_template_sha256(model_dir: Path) -> str | None:
+def reference_template_text(model_dir: Path) -> str | None:
     """The reference chat template: chat_template.jinja, else tokenizer_config.json."""
     path = model_dir / "chat_template.jinja"
     if path.is_file():
+        return path.read_text()
+    config = model_dir / "tokenizer_config.json"
+    template = json.loads(config.read_text()).get("chat_template") if config.is_file() else None
+    return template if isinstance(template, str) else None
+
+
+def reference_template_sha256(model_dir: Path) -> str | None:
+    path = model_dir / "chat_template.jinja"
+    if path.is_file():
         return mf.sha256_file(path)
-    template = json.loads((model_dir / "tokenizer_config.json").read_text()).get("chat_template")
-    return hashlib.sha256(template.encode()).hexdigest() if isinstance(template, str) else None
+    template = reference_template_text(model_dir)
+    return hashlib.sha256(template.encode()).hexdigest() if template is not None else None
+
+
+# config.json architectures -> the GGUF architecture the converter writes for it.
+ARCHITECTURES = {"GraniteForCausalLM": "granite"}
 
 
 def check_structure(cfg: dict, result: dict, model_dir: Path, *, pins: bool = True) -> list[str]:
@@ -492,6 +605,11 @@ def check_structure(cfg: dict, result: dict, model_dir: Path, *, pins: bool = Tr
         problems.append("the reference has no chat template to compare")
     elif result.get("chat_template_sha256") != want:
         problems.append(f"chat template sha256 {result.get('chat_template_sha256')} != reference {want}")
+    config = json.loads((model_dir / "config.json").read_text())
+    named = (config.get("architectures") or [None])[0]
+    if ARCHITECTURES.get(named) != cfg["expect"]["architecture"]:
+        problems.append(f"architecture: config.json names {named!r}, which is not pinned GGUF "
+                        f"architecture {cfg['expect']['architecture']!r}")
     non_q8 = {t for t, n in result["types"].items() if t not in ("Q8_0", "F32")}
     if non_q8:
         problems.append(f"unexpected tensor types: {sorted(non_q8)}")
@@ -587,18 +705,24 @@ def load_check(cfg: dict, root: Path, gguf_path: Path, model_dir: Path, log: Pat
     prompts = render_prompts(model_dir, cfg["load"]["prompts"])
     with llama_server(root, gguf_path, cfg["load"]["context"], log) as (base, ready):
         rows = [generate(base, p, cfg) for p in prompts]
+    problems = load_problems(rows, cfg["load"]["n_probs"])
+    return {"ready_seconds": ready, "rows": rows, "prompts": prompts, "problems": problems,
+            "ok": not problems}
+
+
+def load_problems(rows: list[dict], n_probs: int) -> list[str]:
+    """Q8-LOAD: parity, tokens, and exactly n_probs top entries at every position."""
     problems = []
     for r in rows:
         if not r["tokenizer_parity"]:
             problems.append(f"tokenization differs from the reference for: {r['prompt']}")
         if not r["tokens"]:
             problems.append(f"no tokens generated for: {r['prompt']}")
-        if len(r["top"]) != len(r["tokens"]) or any(len(t) < 1 for t in r["top"]):
-            problems.append(f"top-token data missing for: {r['prompt']}")
+        if len(r["top"]) != len(r["tokens"]) or any(len(t) != n_probs for t in r["top"]):
+            problems.append(f"top-token data missing for: {r['prompt']} (want {n_probs} at each position)")
         elif any(t[0][0] != tok for t, tok in zip(r["top"], r["tokens"])):
             problems.append(f"greedy token is not the top token for: {r['prompt']}")
-    return {"ready_seconds": ready, "rows": rows, "prompts": prompts, "problems": problems,
-            "ok": not problems}
+    return problems
 
 
 # ---------------------------------------------------------------------- agreement
@@ -650,6 +774,31 @@ def hf_reference(model_dir: Path, manifest_path: Path, load: dict, k: int) -> tu
 # ---------------------------------------------------------------------- commands
 
 
+def require_apart(a: Path, b: Path, what: str) -> None:
+    """Neither directory is, or is inside, the other."""
+    ra, rb = a.resolve(), b.resolve()
+    require(ra != rb and rb not in ra.parents and ra not in rb.parents,
+            f"{what}: {a.name} and {b.name} must be separate directories, neither inside the other")
+
+
+def writable_paths(model_dir: Path) -> list[str]:
+    """Q8-INPUT: files and directories of the reference tree that have a write bit."""
+    out = []
+    for dirpath, dirnames, filenames in os.walk(model_dir):
+        dirnames[:] = sorted(d for d in dirnames if d not in mf.IGNORED_DIRS)
+        for path in [Path(dirpath), *(Path(dirpath, f) for f in sorted(filenames))]:
+            if path.lstat().st_mode & 0o222:
+                out.append(path.relative_to(model_dir).as_posix())
+    return out
+
+
+def check_read_only(run_dir: Path, record: dict, model_dir: Path, name: str) -> None:
+    with step(run_dir, record, name) as entry:
+        writable = writable_paths(model_dir)
+        entry.update(read_only=not writable, writable=writable[:20])
+        require(not writable, f"Q8-INPUT: the reference tree is writable: {', '.join(writable[:5])}")
+
+
 def cmd_toolchain(cfg, args) -> int:
     root = env_dir("WEAVER_TRAIN_GGUF_TOOLCHAIN")
     record = prepare_toolchain(cfg, root)
@@ -669,10 +818,17 @@ def cmd_convert(cfg, args) -> int:
         env_dir("WEAVER_TRAIN_DERIVED_STORE") /
         f"{cfg['name']}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}")
     require(not run_dir.exists(), f"Q8-CONVERT: run directory exists: {run_dir.name}")
+    require_apart(run_dir, model_dir, "Q8-CONVERT")
     run_dir.mkdir(parents=True)
+    with run_lock(run_dir):
+        return convert_run(cfg, commit, root, tool, model_dir, run_dir)
+
+
+def convert_run(cfg, commit, root, tool, model_dir, run_dir) -> int:
     record = new_record(cfg, tool, model_identity(cfg, model_dir))
     record["commit"] = commit
     save_record(run_dir, record)
+    check_read_only(run_dir, record, model_dir, "input_read_only")
     with step(run_dir, record, "signature") as entry:
         entry.update(verify_signature(cfg, root, model_dir, run_dir / "signature.log"))
     with step(run_dir, record, "convert") as entry:
@@ -707,18 +863,23 @@ def run_context(cfg, args):
 
 
 def reverify_input(cfg: dict, run_dir: Path, record: dict, model_dir: Path, after: str) -> None:
-    """Q8-INPUT: the reference tree again, after each procedure."""
+    """Q8-INPUT: the reference tree again, after each procedure: hashes and modes."""
     with step(run_dir, record, f"input_after_{after}") as entry:
         entry["tree_hash"] = model_identity(cfg, model_dir)["tree_hash"]
         require(entry["tree_hash"] == record["input"]["tree_hash"], "Q8-INPUT: reference tree changed")
+        writable = writable_paths(model_dir)
+        entry["read_only"] = not writable
+        require(not writable, f"Q8-INPUT: the reference tree became writable: {', '.join(writable[:5])}")
 
 
+@locked
 def cmd_check(cfg, args) -> int:
     root, run_dir, record, model_dir = run_context(cfg, args)
     path = gguf_file(record, run_dir)
     with step(run_dir, record, "structure") as entry:
         result = run_gguf_check(root, path, model_dir, run_dir / "check.json", args.workers)
         problems = check_structure(cfg, result, model_dir)
+        problems = [scrub(x) for x in problems]
         entry.update(checked=result.get("checked"), types=result.get("types"),
                      worst_bound_ratio=result.get("worst_bound_ratio"),
                      result_sha256=mf.sha256_file(run_dir / "check.json"), problems=problems)
@@ -726,8 +887,9 @@ def cmd_check(cfg, args) -> int:
     with step(run_dir, record, "load") as entry:
         result = load_check(cfg, root, path, model_dir, run_dir / "server.log")
         (run_dir / "load.json").write_text(json.dumps(result, indent=2) + "\n")
-        entry.update(ready_seconds=result["ready_seconds"], problems=result["problems"],
+        entry.update(ready_seconds=result["ready_seconds"], problems=[scrub(x) for x in result["problems"]],
                      result_sha256=mf.sha256_file(run_dir / "load.json"),
+                     log_sha256=mf.sha256_file(run_dir / "server.log"),
                      tokens_per_second=[r["predicted_per_second"] for r in result["rows"]])
         require(result["ok"], f"Q8-LOAD: {' | '.join(result['problems'][:5])}")
     reverify_input(cfg, run_dir, record, model_dir, "check")
@@ -735,6 +897,7 @@ def cmd_check(cfg, args) -> int:
     return 0
 
 
+@locked
 def cmd_agree(cfg, args) -> int:
     root, run_dir, record, model_dir = run_context(cfg, args)
     require(record["steps"].get("load", {}).get("status") == "completed", "Q8-AGREE: run check first")
@@ -757,21 +920,30 @@ def cmd_agree(cfg, args) -> int:
 CROSS_SPACE_FACTOR = 3  # bf16 is about 1.9x the Q8_0 size, the requantized file about 1x
 
 
+@locked
 def cmd_cross(cfg, args) -> int:
     root, run_dir, record, model_dir = run_context(cfg, args)
     path = gguf_file(record, run_dir)
     work = Path(args.work) if args.work else env_dir("WEAVER_TRAIN_DERIVED_STORE") / f"{run_dir.name}-cross"
     require(not work.exists(), f"Q8-CROSS: work directory exists: {work.name}")
-    # Q8-CROSS runs only if disk space permits. Checked before the step starts, so a
-    # shortage leaves the run's record unchanged and the run still sealable.
+    require_apart(work, model_dir, "Q8-CROSS")
+    require_apart(work, run_dir, "Q8-CROSS")
+    # Q8-CROSS runs only if disk space permits. A shortage is recorded as a skipped cross
+    # step (not a failure), so the run stays sealable and the record says why.
     need = CROSS_SPACE_FACTOR * path.stat().st_size
     existing = next(d for d in (work, *work.parents) if d.exists())
     try:
         free = shutil.disk_usage(existing).free
     except OSError as e:
         raise QuantizeError(f"Q8-CROSS: not started: cannot measure free space: {e.strerror}") from e
-    require(free > need, f"Q8-CROSS: not started: {free} bytes free, {need} needed "
-            "for the bf16 and requantized files; the run's record is unchanged")
+    if free <= need:
+        require(record["steps"].get("cross") is None or record["steps"]["cross"].get("status") == "skipped",
+                "Q8-CROSS: already recorded")
+        record["steps"]["cross"] = {"status": "skipped", "reason": "disk space", "free_bytes": free,
+                                    "needed_bytes": need, "at": now()}
+        save_record(run_dir, record)
+        raise QuantizeError(f"Q8-CROSS: skipped: {free} bytes free, {need} needed for the bf16 and "
+                            "requantized files; recorded as skipped")
     work.mkdir(parents=True)
     p = tool_paths(root)
     with step(run_dir, record, "cross") as entry:
@@ -781,10 +953,10 @@ def cmd_cross(cfg, args) -> int:
                 f"Q8-CROSS: bf16 conversion failed: {' | '.join(conv['stopping_lines'][:3])}")
         quantized = work / f"{cfg['model']}-bf16-quantize-Q8_0.gguf"
         run([p["build"] / "bin" / "llama-quantize", bf16, quantized, "Q8_0"], env=cpu_env(),
-            log=work / "quantize.log")
+            log=work / "quantize.log", timeout=TIMEOUT["quantize"])
         out = work / "compare.json"
         run([venv_python(p["convert_venv"]), "-I", CHECKER, "compare", "--a", path, "--b", quantized,
-             "--gguf-py", p["src"] / "gguf-py", "--out", out], env=cpu_env())
+             "--gguf-py", p["src"] / "gguf-py", "--out", out], env=cpu_env(), timeout=TIMEOUT["check"])
         result = json.loads(out.read_text())
         (run_dir / "cross.json").write_text(json.dumps(result, indent=2) + "\n")
         entry.update(identical=result["identical"], identical_tensors=result["identical_tensors"],
@@ -796,22 +968,59 @@ def cmd_cross(cfg, args) -> int:
     return 0
 
 
+RESULT_FILES = {"structure": "check.json", "load": "load.json", "agreement": "agreement.json",
+                "cross": "cross.json"}
+LOG_FILES = {"signature": "signature.log", "convert": "convert.log", "load": "server.log"}
+
+
+def sealed_files(record: dict, run_dir: Path) -> list[str]:
+    """Q8-RECORD: every file in the run directory is one the record names, unchanged."""
+    gguf = gguf_file(record, run_dir)
+    named = {RECORD: None, gguf.name: None}
+    for name, entry in record["steps"].items():
+        if "result_sha256" in entry:
+            named[RESULT_FILES[name]] = entry["result_sha256"]
+        if "log_sha256" in entry:
+            named[LOG_FILES[name]] = entry["log_sha256"]
+    present = set(mf.list_tree(run_dir))
+    problems = [f"file not named by the record: {n}" for n in sorted(present - set(named))]
+    problems += [f"file named by the record is missing: {n}" for n in sorted(set(named) - present)]
+    problems += [f"file changed after its step: {n}" for n, digest in sorted(named.items())
+                 if digest is not None and n in present and mf.sha256_file(run_dir / n) != digest]
+    return problems
+
+
+def seal_paths(cfg: dict) -> tuple[Path, Path, Path]:
+    derived = REPO / "manifests" / "derived" / f"{cfg['name']}.json"
+    return derived, derived.with_name(f".{derived.name}.partial"), \
+        REPO / "manifests" / "retired" / f"{cfg['name']}.json"
+
+
 def cmd_seal(cfg, args) -> int:
+    """Seal in an order a stop can resume: record completed, files checked, the run made
+    read-only, and the derived manifest written last, by rename. A run whose record says
+    completed and that has no derived (or retired) manifest is a seal that stopped; sealing
+    again checks every file once more and finishes it."""
+    out, partial, retired = seal_paths(cfg)
+    partial.unlink(missing_ok=True)  # this command's own scratch, from a stopped seal
+    run_dir = Path(args.run)
+    require(run_dir.is_dir(), f"no run directory: {run_dir.name}")
+    with run_lock(run_dir):
+        return seal_run(cfg, args, out, partial, retired)
+
+
+def seal_run(cfg, args, out: Path, partial: Path, retired: Path) -> int:
     root, run_dir, record, model_dir = run_context(cfg, args)
-    out = REPO / "manifests" / "derived" / f"{cfg['name']}.json"
-    require(not out.exists(), f"Q8-RECORD: {out.relative_to(REPO)} exists")
-    # "completed" in a run directory that is still writable is a seal that stopped after
-    # saving the record; sealing again finishes it. A finished seal is read-only.
-    require(record["status"] == "started" or (
-            record["status"] == "completed" and os.access(run_dir, os.W_OK) and
-            os.access(run_dir / RECORD, os.W_OK)),
-            "Q8-RECORD: this run is already sealed")
+    require(not out.exists(), f"Q8-RECORD: {out.relative_to(REPO)} exists; this run is already sealed")
+    require(not retired.exists(), f"Q8-RECORD: {retired.relative_to(REPO)} exists; this artifact is retired")
     require(record["status"] in ("started", "completed") and
-            all(v.get("status") == "completed" for v in record["steps"].values()),
+            all(v.get("status") == "completed" or (k == "cross" and v.get("status") == "skipped")
+                for k, v in record["steps"].items()),
             "Q8-RECORD: a failed or unfinished step blocks sealing")
     for name in ("signature", "convert", "structure", "load", "agreement"):
         require(record["steps"].get(name, {}).get("status") == "completed", f"Q8-RECORD: step {name} incomplete")
-    gguf_file(record, run_dir)
+    problems = sealed_files(record, run_dir)
+    require(not problems, f"Q8-RECORD: {' | '.join(problems[:5])}")
     if record["status"] == "started":
         record["status"] = "completed"
         record["completed_at"] = now()
@@ -820,10 +1029,12 @@ def cmd_seal(cfg, args) -> int:
                       "input_tree_hash": record["input"]["tree_hash"],
                       "converter_commit": record["converter"]["commit"]},
                       local_dir_name=run_dir.name)
-    m.save(out)
     for path in run_dir.rglob("*"):
         path.chmod(path.stat().st_mode & ~0o222)
     run_dir.chmod(run_dir.stat().st_mode & ~0o222)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    m.save(partial)
+    partial.replace(out)
     print(f"sealed: tree {m.tree_hash}")
     return 0
 

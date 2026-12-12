@@ -29,6 +29,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -303,13 +304,19 @@ def _is_hex(value, length: int) -> bool:
     return isinstance(value, str) and len(value) == length and all(c in "0123456789abcdef" for c in value)
 
 
+# An absolute POSIX path anywhere in a string, or a file:// URL. A slash after a word
+# character, a dot, "<", ">", ":" or another slash (relative paths, URLs, ratios such as
+# 10G/10G, placeholders such as <model>/x) does not start one.
+ABSOLUTE_PATH = re.compile(r"file://\S+|(?<![\w.<>:/])/[^\s:'\"|,)]+")
+
+
 def _absolute_paths(value, where: str = "") -> list[str]:
-    """Every string in a record that looks like an absolute POSIX path."""
+    """Every string in a record that holds an absolute POSIX path anywhere in it."""
     if isinstance(value, dict):
         return [p for k, v in value.items() for p in _absolute_paths(v, f"{where}.{k}")]
     if isinstance(value, list):
         return [p for i, v in enumerate(value) for p in _absolute_paths(v, f"{where}[{i}]")]
-    if isinstance(value, str) and value.startswith("/"):
+    if isinstance(value, str) and ABSOLUTE_PATH.search(value):
         return [where or "."]
     return []
 
