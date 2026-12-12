@@ -508,7 +508,6 @@ def stub(tmp_path, monkeypatch):
     exe.chmod(0o755)
     monkeypatch.setattr(mg, "gpus_idle", lambda cfg: {"compute_apps": 0, "memory_used_mib": {"0": 1.0, "1": 1.0}})
     monkeypatch.setattr(mg, "gpu_memory", lambda devices: [f"{devices}: 10 MiB"])
-    monkeypatch.setattr(mg, "BIND_WAIT", 0.5)
     cfg = mg.load_config()
     cfg["fit"].update(start=4096, step=1024, max=16384, probe_tokens=16)
     cfg["speed"].update(n_predict=4, repeats=2)
@@ -650,11 +649,20 @@ def test_gpus_idle_reads_both_cards_and_refuses_busy_ones(monkeypatch):
     assert seen["memory_used_mib"] == {"0": 1.0, "1": 1.0} and all(a[:2] == ["-i", "0,1"] for a in calls)
     answers["--query-gpu=index,memory.used"] = ["0, 1 MiB", "1, 900 MiB"]
     with pytest.raises(qg.QuantizeError, match="not idle"):
-        mg.gpus_idle(cfg)
+        mg.gpus_idle(cfg, wait=0)
     answers["--query-gpu=index,memory.used"] = ["0, 1 MiB", "1, 1 MiB"]
     answers["--query-compute-apps=pid,process_name,used_memory"] = ["123, llama-server, 30000 MiB"]
     with pytest.raises(qg.QuantizeError, match="1 compute processes"):
-        mg.gpus_idle(cfg)
+        mg.gpus_idle(cfg, wait=0)
+
+
+def test_gpus_idle_waits_for_a_stopped_server_to_leave(monkeypatch):
+    cfg = mg.load_config()
+    readings = iter([["0, 30000 MiB", "1, 1 MiB"], ["0, 30000 MiB", "1, 1 MiB"], ["0, 1 MiB", "1, 1 MiB"]])
+    monkeypatch.setattr(mg, "smi", lambda args: [] if "compute" in args[-1] else next(readings))
+    monkeypatch.setattr(mg.time, "sleep", lambda s: None)
+    seen = mg.gpus_idle(cfg, wait=30)
+    assert seen["memory_used_mib"] == {"0": 1.0, "1": 1.0}
 
 
 def test_gpu_memory_asks_for_the_series_devices(monkeypatch):
@@ -672,6 +680,14 @@ def test_one_gpu_command_at_a_time(tmp_path, monkeypatch):
                 pass
     with mg.gpu_lock():
         pass
+
+
+def test_a_backtrace_after_a_memory_failure_does_not_hide_it():
+    log = ("CUDA error: out of memory\n  current device: 0, in function alloc at ggml-cuda.cu:96\n"
+           "  cudaMalloc(&ptr, size)\nggml-cuda.cu:96: CUDA error\n"
+           + "\n".join(f"#{i} 0x7f00 in ggml_abort () from libggml" for i in range(60))
+           + "\n" + "\n".join(f"[New Thread 0x7f{i:02x} (LWP {i})]" for i in range(40)))
+    assert mg.log_facts(log)["out_of_memory"]
 
 
 def test_terminating_error_decides_memory_failures():
@@ -694,6 +710,28 @@ def test_source_identity_refuses_an_ignored_file(tmp_path):
     (src / "iterator.h").write_text("")
     with pytest.raises(qg.QuantizeError, match="extra files"):
         mg.source_identity(cfg, src)
+
+
+def test_a_taken_port_is_chosen_again(stub, monkeypatch):
+    cfg, build, gguf, log, control, starts = stub
+    chosen = [mg.qg.free_port(), mg.qg.free_port()]
+    ports = iter(chosen)
+    monkeypatch.setattr(mg.qg, "free_port", lambda: next(ports))
+    monkeypatch.setattr(mg, "port_in_use", lambda port: port == chosen[0])
+    proc, port, start = mg.launch(cfg, build, gguf, 4096, "two", log)
+    mg.stop(proc)
+    assert port == chosen[1]
+
+
+def test_table_reports_a_fit_that_stopped(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    record = finished_record(run_dir)
+    record["steps"]["fit"]["series"] = {
+        "q8-one": {"probes": [{}], "max_context": None, "confirm": None},
+        "q8-two": {"probes": [{}, {}], "max_context": 70656, "confirm": {"status": "failed", "reason": "x"}}}
+    text = mg.table(record)
+    assert "| q8-one | none | 1 | none |" in text and "| q8-two | 70,656 | 2 | failed |" in text
 
 
 def test_sealed_gguf_refuses_a_writable_artifact(reference_world):

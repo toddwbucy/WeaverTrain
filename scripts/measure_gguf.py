@@ -60,10 +60,16 @@ MEASUREMENTS = REPO / "manifests" / "measurements"
 OUT_OF_MEMORY = re.compile(r"out of memory|cudaMalloc failed|failed to allocate", re.IGNORECASE)
 # Warnings llama.cpp survives; never read as the cause of a failure.
 NON_FATAL = re.compile(r"pinned memory", re.IGNORECASE)
-TERMINAL_LINES = 25
+# A fatal error line; CUDA prints its cause a few lines above the last one
+# ("CUDA error: out of memory" ... "ggml-cuda.cu:NN: CUDA error").
+FATAL = re.compile(r"CUDA error|error loading model|failed to (allocate|initiali[sz]e|load|create)|"
+                   r"out of memory|cudaMalloc failed|GGML_ASSERT", re.IGNORECASE)
+# A backtrace frame ("#3 0x... in ggml_abort () ...") is never the error itself.
+FRAME = re.compile(r"^\s*#\d+\s")
+FATAL_WINDOW = 8
+IDLE_WAIT = 30.0
 BIND_FAILED = re.compile(r"couldn't bind|Address already in use", re.IGNORECASE)
 BIND_ATTEMPTS = 3
-BIND_WAIT = 5.0
 POLL = 0.25
 GPU_LOCK = ".gpu.lock"
 OFFLOADED = re.compile(r"offloaded (\d+)/(\d+) layers to GPU")
@@ -331,10 +337,12 @@ def server_command(cfg: dict, build: Path, gguf: Path, context: int, layout: str
 
 
 def terminating_text(text: str) -> str:
-    """The end of an instance's log, where a fatal error is printed, without the warnings
-    llama.cpp survives (a failed pinned host buffer falls back to pageable memory)."""
-    lines = [line for line in text.splitlines() if not NON_FATAL.search(line)]
-    return "\n".join(lines[-TERMINAL_LINES:])
+    """The fatal error of an instance: the last fatal line and the few lines before it.
+    A backtrace printed after the error does not push it out, and the warnings llama.cpp
+    survives (a failed pinned host buffer falls back to pageable memory) are left out."""
+    lines = [line for line in text.splitlines() if not NON_FATAL.search(line) and not FRAME.match(line)]
+    last = max((i for i, line in enumerate(lines) if FATAL.search(line)), default=None)
+    return "" if last is None else "\n".join(lines[max(0, last - FATAL_WINDOW):last + 1])
 
 
 def log_facts(text: str) -> dict:
@@ -360,14 +368,24 @@ def gpu_memory(devices: str) -> list[str]:
     return smi(["-i", devices, "--query-gpu=index,memory.used,memory.total"])
 
 
-def gpus_idle(cfg: dict) -> dict:
+def gpus_idle(cfg: dict, wait: float | None = None) -> dict:
     """Before every server start: no compute process on GPUs 0 and 1, and each card's
-    memory in use under the floor. A busy card stops the run; it is never a "no"."""
-    apps = smi(["-i", "0,1", "--query-compute-apps=pid,process_name,used_memory"])
-    memory = smi(["-i", "0,1", "--query-gpu=index,memory.used"])
-    used = {line.split(",")[0].strip(): float(line.split(",")[1].split()[0]) for line in memory}
-    seen = {"at": now(), "compute_apps": len(apps), "memory_used_mib": used}
-    require(not apps and len(used) == 2 and all(v < cfg["server"]["idle_mib"] for v in used.values()),
+    memory in use under the floor. A server just stopped may take a moment to leave the
+    cards, so the check polls for up to ``wait`` seconds. Cards still busy then stop the
+    run; a busy card is never a "no"."""
+    wait = IDLE_WAIT if wait is None else wait
+    t0 = time.monotonic()
+    while True:
+        apps = smi(["-i", "0,1", "--query-compute-apps=pid,process_name,used_memory"])
+        memory = smi(["-i", "0,1", "--query-gpu=index,memory.used"])
+        used = {line.split(",")[0].strip(): float(line.split(",")[1].split()[0]) for line in memory}
+        idle = not apps and len(used) == 2 and all(v < cfg["server"]["idle_mib"] for v in used.values())
+        if idle or time.monotonic() - t0 >= wait:
+            break
+        time.sleep(1)
+    seen = {"at": now(), "compute_apps": len(apps), "memory_used_mib": used,
+            "waited_seconds": round(time.monotonic() - t0, 1)}
+    require(idle,
             f"QM-SERVER: GPUs 0 and 1 are not idle ({len(apps)} compute processes, memory used {used} MiB); "
             "the run stops")
     return seen
@@ -406,11 +424,11 @@ class ServerFailed(QuantizeError):
 
 
 def launch(cfg: dict, build: Path, gguf: Path, context: int, layout: str, log: Path):
-    """Start one server on a free port. A port taken between choosing and binding it is
-    not the server's failure: it starts again on a new port, up to BIND_ATTEMPTS times."""
+    """Start one server on a port that is free when checked."""
     for _ in range(BIND_ATTEMPTS):
         port = qg.free_port()
-        require(not port_in_use(port), f"QM-SERVER: something listens on port {port}")
+        if port_in_use(port):  # taken since it was chosen: choose again
+            continue
         start = log.stat().st_size if log.exists() else 0
         with open(log, "a") as out:
             out.write(f"\n=== {now()} context {context} layout {layout} file {gguf.name}\n")
@@ -419,19 +437,7 @@ def launch(cfg: dict, build: Path, gguf: Path, context: int, layout: str, log: P
                                     env=gpu_env(cfg["layouts"][layout]["devices"]), stdout=out,
                                     stderr=subprocess.STDOUT, start_new_session=True,
                                     preexec_fn=die_with_parent)
-        t0 = time.monotonic()
-        while proc.poll() is None and time.monotonic() - t0 < BIND_WAIT:
-            with open(log, errors="replace") as f:
-                f.seek(start)
-                if BIND_FAILED.search(f.read()):
-                    break
-            time.sleep(POLL)
-        with open(log, errors="replace") as f:
-            f.seek(start)
-            bind_failed = bool(BIND_FAILED.search(f.read()))
-        if not bind_failed:
-            return proc, port, start
-        stop(proc)
+        return proc, port, start
     raise QuantizeError(f"QM-SERVER: no free port after {BIND_ATTEMPTS} attempts")
 
 
@@ -455,6 +461,7 @@ def server(cfg: dict, build: Path, gguf: Path, context: int, layout: str, log: P
     idle = gpus_idle(cfg)
     proc, port, start = launch(cfg, build, gguf, context, layout, log)
     base = f"http://127.0.0.1:{port}"
+    binds = 1
 
     def text() -> str:
         with open(log, errors="replace") as f:
@@ -471,6 +478,14 @@ def server(cfg: dict, build: Path, gguf: Path, context: int, layout: str, log: P
     try:
         while True:
             if proc.poll() is not None:
+                # A port taken between the check and the bind is not the server's failure:
+                # start again on a new port, a bounded number of times.
+                if BIND_FAILED.search(text()) and binds < BIND_ATTEMPTS:
+                    binds += 1
+                    proc, port, start = launch(cfg, build, gguf, context, layout, log)
+                    base = f"http://127.0.0.1:{port}"
+                    t0 = time.monotonic()
+                    continue
                 raise failed(f"llama-server exited with {proc.returncode} during load")
             try:
                 if qg.http_json(f"{base}/health", timeout=5).get("status") == "ok":
@@ -977,8 +992,11 @@ def table(record: dict) -> str:
     fit = steps.get("fit", {}).get("series", {})
     if fit:
         lines += ["| Series | Largest context | Probes | Confirming prefill (s) |", "|---|---|---|---|"]
-        lines += [f"| {k} | {v['max_context']:,} | {len(v['probes'])} | {v['confirm']['seconds']} |"
-                  for k, v in fit.items()]
+        for k, v in fit.items():
+            best = v.get("max_context")
+            confirm = v.get("confirm") or {}
+            done = confirm.get("seconds") if confirm.get("status") == "completed" else confirm.get("status", "none")
+            lines.append(f"| {k} | {'none' if best is None else f'{best:,}'} | {len(v.get('probes', []))} | {done} |")
         lines.append("")
     speed = steps.get("speed", {}).get("series", {})
     if speed:
