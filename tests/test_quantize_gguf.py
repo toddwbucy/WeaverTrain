@@ -299,6 +299,11 @@ def test_q8_0_check_in_row_chunks_matches_one_pass_and_finds_late_faults():
 
     short = gc.check_q8_0(StubGguf, x, raw[:-34], chunk_values=5 * 96)
     assert not short["bytes_equal"] and "blocks in file" in short["bound"]["reason"]
+    # A tensor that cannot be checked still gives a full bound result, so the report is written.
+    assert set(short["bound"]) == set(chunked["bound"]) | {"reason"}
+    odd = gc.check_q8_0(StubGguf, x[:, :90], raw, chunk_values=5 * 96)
+    assert not odd["bound"]["ok"] and "multiple of 32" in odd["bound"]["reason"]
+    assert set(odd["bound"]) == set(short["bound"])
 
 
 def test_metadata_floats_compare_at_float32():
@@ -543,6 +548,11 @@ def test_cross_without_disk_space_leaves_the_run_sealable(command_world, monkeyp
     with pytest.raises(qg.QuantizeError, match="Q8-CROSS: not started"):
         qg.cmd_cross(cfg, ns(run=str(run_dir), work=str(tmp_path / "cross")))
     assert qg.load_record(run_dir) == before and not (tmp_path / "cross").exists()
+    # A work directory under parents that do not exist yet is measured at the nearest one.
+    deep = tmp_path / "new" / "sub" / "cross"
+    with pytest.raises(qg.QuantizeError, match="Q8-CROSS: not started"):
+        qg.cmd_cross(cfg, ns(run=str(run_dir), work=str(deep)))
+    assert qg.load_record(run_dir) == before and not (tmp_path / "new").exists()
 
 
 def test_seal_checks_the_manifest_name_before_changing_the_record(command_world, monkeypatch, tmp_path):
@@ -566,5 +576,8 @@ def test_seal_checks_the_manifest_name_before_changing_the_record(command_world,
     qg.save_record(run_dir, record)
     assert qg.cmd_seal(cfg, ns(run=str(run_dir))) == 0
     assert mf.verify_tree(mf.load_tree(taken), run_dir) == []
-    with pytest.raises(qg.QuantizeError):
+    # A finished seal is never redone, even when its derived manifest is gone.
+    taken.unlink()
+    with pytest.raises(qg.QuantizeError, match="already sealed"):
         qg.cmd_seal(cfg, ns(run=str(run_dir)))
+    assert not taken.exists()

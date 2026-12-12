@@ -214,6 +214,12 @@ def scalar_fields(reader) -> dict:
 CHUNK_VALUES = 1 << 24
 
 
+def failed_bound(reason: str) -> dict:
+    """A bound result for a tensor that could not be checked, with every key of a full one."""
+    return {"ok": False, "reason": reason, "blocks": 0, "bad_scales": 0, "bad_range": 0,
+            "bad_values": 0, "max_error_to_limit": 0.0, "max_abs_error": 0.0}
+
+
 def merge_bounds(parts: list[dict]) -> dict:
     out = {"ok": all(b["ok"] for b in parts), "blocks": 0, "bad_scales": 0, "bad_range": 0,
            "bad_values": 0, "max_error_to_limit": 0.0, "max_abs_error": 0.0}
@@ -236,13 +242,13 @@ def check_q8_0(gguf, values: np.ndarray, raw: np.ndarray, chunk_values: int = CH
     rows = values.reshape(-1, values.shape[-1]) if values.ndim > 1 else values.reshape(1, -1)
     cols = rows.shape[1]
     if cols % QK8_0:
-        return {"bytes_equal": False,
-                "bound": {"ok": False, "reason": f"row length {cols} is not a multiple of {QK8_0}"}}
+        return {"bytes_equal": False, "chunks": 0,
+                "bound": failed_bound(f"row length {cols} is not a multiple of {QK8_0}")}
     row_bytes = cols // QK8_0 * Q8_0_BLOCK_BYTES
     if raw.size != rows.shape[0] * row_bytes:
-        return {"bytes_equal": False,
-                "bound": {"ok": False, "reason": f"{raw.size // Q8_0_BLOCK_BYTES} blocks in file, "
-                                                 f"{rows.size // QK8_0} expected"}}
+        return {"bytes_equal": False, "chunks": 0,
+                "bound": failed_bound(f"{raw.size // Q8_0_BLOCK_BYTES} blocks in file, "
+                                      f"{rows.size // QK8_0} expected")}
     step = max(1, chunk_values // cols)
     equal, parts = True, []
     for start in range(0, rows.shape[0], step):

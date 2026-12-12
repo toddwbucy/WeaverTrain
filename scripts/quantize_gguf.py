@@ -765,7 +765,11 @@ def cmd_cross(cfg, args) -> int:
     # Q8-CROSS runs only if disk space permits. Checked before the step starts, so a
     # shortage leaves the run's record unchanged and the run still sealable.
     need = CROSS_SPACE_FACTOR * path.stat().st_size
-    free = shutil.disk_usage(work.parent).free
+    existing = next(d for d in (work, *work.parents) if d.exists())
+    try:
+        free = shutil.disk_usage(existing).free
+    except OSError as e:
+        raise QuantizeError(f"Q8-CROSS: not started: cannot measure free space: {e.strerror}") from e
     require(free > need, f"Q8-CROSS: not started: {free} bytes free, {need} needed "
             "for the bf16 and requantized files; the run's record is unchanged")
     work.mkdir(parents=True)
@@ -796,8 +800,12 @@ def cmd_seal(cfg, args) -> int:
     root, run_dir, record, model_dir = run_context(cfg, args)
     out = REPO / "manifests" / "derived" / f"{cfg['name']}.json"
     require(not out.exists(), f"Q8-RECORD: {out.relative_to(REPO)} exists")
-    # "completed" without a derived manifest is a seal that stopped after saving the
-    # record; sealing again finishes it.
+    # "completed" in a run directory that is still writable is a seal that stopped after
+    # saving the record; sealing again finishes it. A finished seal is read-only.
+    require(record["status"] == "started" or (
+            record["status"] == "completed" and os.access(run_dir, os.W_OK) and
+            os.access(run_dir / RECORD, os.W_OK)),
+            "Q8-RECORD: this run is already sealed")
     require(record["status"] in ("started", "completed") and
             all(v.get("status") == "completed" for v in record["steps"].values()),
             "Q8-RECORD: a failed or unfinished step blocks sealing")
