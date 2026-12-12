@@ -3,6 +3,52 @@
 Operator rulings that set this project's direction, newest first. Each entry gives the
 date, the decision and its reasoning as stated.
 
+## 2026-12-12: our own Granite Q8_0 from IBM's signed safetensors
+
+The operator ruled that the next loop agent uses a Q8_0 copy of Granite 4.2 30B, not FP16.
+The reasons are memory room and a larger context window. A comparison of FP16 and Q8 comes later.
+In the operator's words: "quantize our own version using Unsloth, and then use Unsloth to train the LoRa adapters as well. And then we have our own provenance chain."
+
+The chain starts from `ibm-granite/granite-4.2-30b` at revision `9e668ce1c538387ef24d3644e9b0606647762636`.
+This repository converts and quantizes it to Q8_0. Each step records its input digests, tool versions and settings.
+Unsloth trains both adapters in bf16 on the same reference tree.
+The STE adapter is trained again with the Granite R1 recipe. The classifier adapter is new.
+Its training data needs a discussion with the operator before any work starts.
+
+The operator also ruled on these items:
+- **Converter:** llama.cpp's own `convert_hf_to_gguf.py` and `gguf-py`, at upstream commit `e21cdc11a0461d8b0cbd28cc356d993bf6be7282` (tag `b8783`).
+  This is the commit the SPU loads. It runs on the unchanged reference tree. Unsloth stays the trainer.
+- **Adapters:** train each adapter in bf16 on the reference tree. Export it as a llama.cpp LoRA with the same converter.
+  Apply it over the single Q8_0.
+- **Signature:** verify `model.sig` with `model-signing` against IBM's identity, and record the result.
+- **Engine label:** GGUF artifacts and runs use `llama-cpp-gguf`. Do not pool them with `python-hf` results.
+- **Agreement check:** compare the Q8_0 with the bf16 `python-hf` model in step one, in its own table.
+
+The record names the converter commit and the SPU's llama-cpp-rs revisions:
+`ecce255b` at the 2026-11-08 conversion and `bebe55d6` at hand-off.
+`docs/granite-q8-brief.md` gives the step-one clauses. The real conversion starts only from a merged commit.
+
+This entry replaces two earlier lines:
+- In the 2026-11-07 cutover entry, "This ruling authorizes no R2 procedure, later model-family run, conversion or SPU load here."
+  The Granite Q8_0 conversion and the LoRA export now occur here. SPU loading stays with WeaverAgent.
+  R2 and later model families still have no approval.
+- In the 2026-11-06 Granite target entry, "This opens no smaller Granite model, quantized model, …"
+  The Q8_0 of the same Granite model is now approved. The other exclusions on that line stay.
+
+Rulings made after the brief, on 2026-12-12:
+- **RoPE line (operator, 06:12 UTC).** The converter line `WARNING:hf-to-gguf:Unknown RoPE type: default` is exempt only by that exact text, and only when the next line is exactly `INFO:hf-to-gguf:gguf: rope scaling type = NONE`.
+  Any other warning still stops the conversion.
+- **STE build (operator, 06:12 UTC).** The STE adapter retrains on the frozen Granite R1 build as it stands: the same 200 pairs, `train.jsonl` `e25a70cb`, copied and verified.
+  There is no rebuild, so the missing pair tree is not needed.
+- **Signing packages (Planner).** The signing environment adds `certifi==2026.11.20` and `pyOpenSSL==26.5.1`.
+  The reason: `model-signing` 1.1.1 imports both packages without declaring them, and without them the verification stops at import.
+  The toolchain is rebuilt in a new directory at run time.
+- **Signer identity (operator, 13:17 UTC).** The chain trusts `Granite-sign@ibm.com` with the issuer `https://sigstore.verify.ibm.com/oauth2`, only for `ibm-granite/granite-4.2-30b` at revision `9e668ce1c538387ef24d3644e9b0606647762636`.
+  It refuses any other signer.
+  This is the identity in this revision's certificate. IBM's signing page names `granite.preview@ibm.com`, but that identity does not verify this `model.sig`.
+
+All the open items of this entry are now ruled.
+
 ## 2026-11-07: finish Granite R1 and park R2 until the loop cutover
 
 The [operator ruling][granite-cutover] keeps Granite R1 in its approved scope through the report.

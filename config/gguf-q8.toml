@@ -1,0 +1,72 @@
+# Q8 step one (docs/granite-q8-brief.md): pins for our own Granite 4.2 30B Q8_0.
+# Locations come from .env only (WEAVER_TRAIN_GGUF_TOOLCHAIN, WEAVER_TRAIN_DERIVED_STORE).
+
+model = "granite-4.2-30b"           # manifests/models/<model>.json
+name = "granite-4.2-30b-q8_0"       # derived artifact name, manifests/derived/<name>.json
+engine = "llama-cpp-gguf"           # never pooled with python-hf (docs/decisions.md, 2026-12-12)
+
+[converter]
+# Q8-TOOLS: upstream llama.cpp at the commit the SPU loads.
+repository = "https://github.com/ggml-org/llama.cpp"
+commit = "e21cdc11a0461d8b0cbd28cc356d993bf6be7282"
+tag = "b8783"
+python = "3.12"
+requirements = "requirements/requirements-convert_hf_to_gguf.txt"
+outtype = "q8_0"
+# Q8-CONVERT: converter lines at WARNING or ERROR level that do not stop the procedure.
+# Each is exempt only by its exact text and only when the next log line is exactly `next`.
+# Operator ruling of 2026-12-12 (docs/decisions.md).
+allowed_warnings = [
+  { line = "WARNING:hf-to-gguf:Unknown RoPE type: default", next = "INFO:hf-to-gguf:gguf: rope scaling type = NONE" },
+]
+
+[spu]
+# Q8-RECORD: the llama-cpp-rs revisions through which the SPU loads GGUF files.
+llama_cpp_rs_at_2026_11_08 = "ecce255bcb14dd6d88f184cc8776c23a85afafeb"
+llama_cpp_rs_at_handoff = "bebe55d6"
+
+[build]
+# CPU only. CUDA belongs to a later step.
+cc = "gcc-15"
+cxx = "g++-15"
+build_type = "Release"
+cmake_flags = ["-DGGML_CUDA=OFF", "-DGGML_NATIVE=ON", "-DLLAMA_CURL=OFF",
+               "-DBUILD_SHARED_LIBS=OFF", "-DLLAMA_BUILD_TESTS=OFF"]
+targets = ["llama-server", "llama-quantize", "llama-cli"]
+
+[signing]
+# Q8-SIGN. Operator ruling of 2026-12-12 (docs/decisions.md): trust only this identity and
+# issuer, and only for this repository at this revision. Any other signer is refused.
+# IBM's page names granite.preview@ibm.com; this revision's certificate names
+# Granite-sign@ibm.com, and only that identity verifies.
+package = "model-signing==1.1.1"
+# model-signing 1.1.1 imports certifi and pyOpenSSL without declaring them, so verification
+# stops at import without them. Added by ruling of 2026-12-12 (docs/decisions.md).
+extra_packages = ["certifi==2026.11.20", "pyOpenSSL==26.5.1"]
+repository = "ibm-granite/granite-4.2-30b"
+revision = "9e668ce1c538387ef24d3644e9b0606647762636"
+identity = "Granite-sign@ibm.com"
+identity_provider = "https://sigstore.verify.ibm.com/oauth2"
+ignore_paths = [".git", ".gitattributes", ".cache"]
+
+[expect]
+# Q8-CHECK: values the GGUF file must hold. The check also derives them from the
+# reference config.json and tokenizer files and requires both sources to agree.
+architecture = "granite"
+file_type = 7                       # LlamaFileType.MOSTLY_Q8_0
+tensors = 579
+bos = 100283
+eos = 100257
+unk = 100269
+pad = 100257
+
+[load]
+# Q8-LOAD and Q8-AGREE: greedy decode with thinking off, CPU only.
+context = 4096
+n_predict = 64
+n_probs = 5
+prompts = [
+  "Explain in two sentences what a checksum is.",
+  "List three steps to replace the inner tube of a bicycle tire.",
+  "Write one sentence that describes a river in winter.",
+]
