@@ -3,6 +3,29 @@
 Operator rulings that set this project's direction, newest first. Each entry gives the
 date, the decision and its reasoning as stated.
 
+## 2026-12-12: measure the sealed Q8_0 on CUDA (s80)
+
+Step one is sealed: derived tree `4022bccb793a5afd78b4b7f6e1d90fe880594dfab146f6b32b660fb9a82f6bc5`
+([report](../reports/2026-12-12-granite-q8.md)). The next step measures that Q8_0 on CUDA.
+It measures the largest context window on one A6000 and on two, the decode speed at each, and a comparison with the unquantized model.
+[`docs/granite-q8-measure-brief.md`](granite-q8-measure-brief.md) gives the clauses.
+
+Rulings for this step (Planner, 18:10 UTC):
+- **FP16 means the unquantized model.** It is the bf16 GGUF that step one's cross check made.
+  Its sha256 is `082f9db8c5bf3fc25af2bf6475526b784d641f6cd453141d5319c5d2aaf1588b`. There is no F16 cast.
+- **Seal the bf16 GGUF as a derived reference** before it is measured, with the measurement's `seal-reference` command.
+- **No quantized KV cache.** The KV cache stays f16 in every row.
+- **The CUDA build** is llama.cpp at the pinned commit, built with `NVCC_APPEND_FLAGS="-include cuda/iterator"` for the build command only.
+  The source tree is not changed. CUDA 13.5 ships CCCL 3.5.0, and at this commit `argsort.cu` does not include `<cuda/iterator>`.
+  The flag has the effect of upstream `8cef8201a1e0213662abbfcbcd3ff2eb773174df`.
+  It is the setting WeaverAgent records for the SPU's own build. CCCL 3.5.0 is outside the window the SPU is built in, so this measures our Q8_0 on CUDA, not the SPU's exact build.
+
+Rulings for the STE adapter step (s81), which waits for s80 and for the operator's quality bar:
+- **The old adapter for comparison is Granite R1 epoch 2.** It is `granite-r1-epoch-2-f32.gguf`, sha256 `3e668e78aa4ec186d7e3b67a97775d53c819ca60c29ecca452b455078638a212` (Planner's rulings of 2026-12-02).
+  Its PEFT tree is `9d94de6cfd724aad49e6320030e19cbbc7f14bc5a414ef62be586a1b092a2998` in the Granite R1 deposit.
+- **The LoRA export keeps F32 tensors,** as the 2026-11-08 export did.
+- The "equal or better" bar, its margin and the grader session go to the operator when s81 is next.
+
 ## 2026-12-12: our own Granite Q8_0 from IBM's signed safetensors
 
 The operator ruled that the next loop agent uses a Q8_0 copy of Granite 4.2 30B, not FP16.
