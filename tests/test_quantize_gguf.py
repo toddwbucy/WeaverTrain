@@ -22,6 +22,8 @@ import quantize_gguf as qg
 from weaver_train import manifest as mf
 
 ROPE = "WARNING:hf-to-gguf:Unknown RoPE type: default"
+ROPE_NEXT = "INFO:hf-to-gguf:gguf: rope scaling type = NONE"
+ROPE_RULE = {"line": ROPE, "next": ROPE_NEXT}
 TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json",
                    "vocab.json", "merges.txt", "chat_template.jinja")
 
@@ -58,30 +60,37 @@ def test_derived_record_refuses_box_paths_and_short_pins():
         mf.validate_derived_record(derived_record(converter={"repository": "r", "commit": "e21cdc11"}))
 
 
-def test_config_pins_the_spu_commit_and_keeps_open_items_open():
+def test_config_pins_the_spu_commit_and_the_rulings():
     cfg = qg.load_config()
     assert cfg["engine"] == mf.GGUF_ENGINE
     assert cfg["converter"]["commit"] == "e21cdc11a0461d8b0cbd28cc356d993bf6be7282"
     assert cfg["converter"]["outtype"] == "q8_0"
     assert cfg["spu"]["llama_cpp_rs_at_2026_11_08"].startswith("ecce255b")
     assert cfg["spu"]["llama_cpp_rs_at_handoff"].startswith("bebe55d6")
-    # Open operator rulings: nothing is exempt and no identity is pinned yet.
-    assert cfg["converter"]["allowed_warnings"] == []
+    # Ruled 2026-12-12: the RoPE line only, by exact text and next line; the two packages.
+    assert cfg["converter"]["allowed_warnings"] == [ROPE_RULE]
+    assert cfg["signing"]["extra_packages"] == ["certifi==2026.11.20", "pyOpenSSL==26.5.1"]
+    # Still open: no identity is pinned until the operator picks.
     assert cfg["signing"]["identity"] == ""
-    assert cfg["signing"]["extra_packages"] == []
 
 
 # ----------------------------------------------------------------- stop rules
 
 
 def test_converter_warnings_stop_unless_exactly_allowed():
+    other = "WARNING:gguf.vocab:something else"
     log = ("INFO:hf-to-gguf:Loading model\n"
-           f"{ROPE}\n"
+           f"{ROPE}\n{ROPE_NEXT}\n"
            "Writing:  10%|#  | 1G/10G\rWriting: 100%|###| 10G/10G\n"
-           "WARNING:gguf.vocab:something else\n")
-    assert qg.stopping_lines(log, []) == [ROPE, "WARNING:gguf.vocab:something else"]
-    assert qg.stopping_lines(log, [ROPE]) == ["WARNING:gguf.vocab:something else"]
-    assert qg.stopping_lines(log, [ROPE + " "]) == [ROPE, "WARNING:gguf.vocab:something else"]
+           f"{other}\n")
+    assert qg.stopping_lines(log, []) == [ROPE, other]
+    assert qg.stopping_lines(log, [ROPE_RULE]) == [other]  # a different warning still stops
+    assert qg.exempted_lines(log, [ROPE_RULE]) == [ROPE]
+    # Exact text only: a changed line, or a different next line, is not exempt.
+    assert qg.stopping_lines(log, [{"line": ROPE + " ", "next": ROPE_NEXT}]) == [ROPE, other]
+    scaled = log.replace(ROPE_NEXT, "INFO:hf-to-gguf:gguf: rope scaling type = LINEAR")
+    assert qg.stopping_lines(scaled, [ROPE_RULE]) == [ROPE, other]
+    assert qg.stopping_lines(f"{ROPE}\n", [ROPE_RULE]) == [ROPE]  # no next line
     assert qg.stopping_lines("Traceback (most recent call last):\nERROR:x:y\n", []) == [
         "Traceback (most recent call last):", "ERROR:x:y"]
     py = ("/v/lib/torch/serialization.py:12: UserWarning: something\n"
@@ -275,6 +284,7 @@ def tiny_granite_gguf(tmp_path_factory, tool):
     out = work / "tiny-q8_0.gguf"
     os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"  # a stray variable must not reach the converter
     try:
+        cfg["converter"]["allowed_warnings"] = []
         conversion = qg.run_converter(cfg, root, model_dir, out, "q8_0", work / "convert.log")
     finally:
         os.environ.pop("HF_HUB_ENABLE_HF_TRANSFER", None)
@@ -286,14 +296,14 @@ def test_pinned_converter_converts_granite_with_the_reference_tokenizer(tiny_gra
     c = tiny_granite_gguf["conversion"]
     assert c["returncode"] == 0, c
     assert c["output"]["size"] > 0
-    # The only stopping line is the RoPE warning that awaits the operator's ruling.
+    # Converted with nothing exempt: the only stopping line is the RoPE warning.
     assert c["stopping_lines"] == [ROPE]
 
 
 def test_exact_exemption_clears_only_the_rope_line(tiny_granite_gguf):
     t = tiny_granite_gguf
     cfg = json.loads(json.dumps(t["cfg"]))
-    cfg["converter"]["allowed_warnings"] = [ROPE]
+    cfg["converter"]["allowed_warnings"] = [ROPE_RULE]
     out = t["work"] / "tiny-q8_0-allowed.gguf"
     c = qg.run_converter(cfg, t["root"], t["model_dir"], out, "q8_0", t["work"] / "convert-allowed.log")
     assert c["returncode"] == 0 and c["stopping_lines"] == [] and c["allowed_seen"] == [ROPE]
@@ -359,7 +369,7 @@ def command_world(tiny_granite_gguf, tmp_path, monkeypatch):
     t = tiny_granite_gguf
     cfg = json.loads(json.dumps(t["cfg"]))
     cfg.update(name="tiny-granite-q8_0", _sha256="c" * 64)
-    cfg["converter"]["allowed_warnings"] = [ROPE]
+    cfg["converter"]["allowed_warnings"] = [ROPE_RULE]
     cfg["expect"]["tensors"] = 2 * 9 + 3
     cfg["load"]["n_predict"] = 8
     commit = {"rev": "d" * 40, "dirty": False}

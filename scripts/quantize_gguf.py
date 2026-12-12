@@ -255,15 +255,27 @@ def log_lines(text: str) -> list[str]:
     return [part.strip() for line in text.splitlines() for part in line.split("\r") if part.strip()]
 
 
-def stopping_lines(text: str, allowed: list[str]) -> list[str]:
-    """Q8-CONVERT: converter lines at WARNING or above, except exact allowed text."""
+def exempt_at(lines: list[str], i: int, allowed: list[dict]) -> bool:
+    """An allowed entry matches line i exactly and the line after it exactly."""
+    nxt = lines[i + 1] if i + 1 < len(lines) else None
+    return any(lines[i] == a["line"] and nxt == a["next"] for a in allowed)
+
+
+def stopping_lines(text: str, allowed: list[dict]) -> list[str]:
+    """Q8-CONVERT: converter lines at WARNING or above, except exactly allowed ones."""
+    lines = log_lines(text)
     out = []
-    for line in log_lines(text):
+    for i, line in enumerate(lines):
         level = line.split(":", 1)[0]
         if level in LOG_LEVELS or line.startswith("Traceback") or PY_WARNING.search(line):
-            if line not in allowed:
+            if not exempt_at(lines, i, allowed):
                 out.append(line)
     return out
+
+
+def exempted_lines(text: str, allowed: list[dict]) -> list[str]:
+    lines = log_lines(text)
+    return [line for i, line in enumerate(lines) if exempt_at(lines, i, allowed)]
 
 
 def run_converter(cfg: dict, root: Path, model_dir: Path, out_file: Path, outtype: str,
@@ -285,7 +297,7 @@ def run_converter(cfg: dict, root: Path, model_dir: Path, out_file: Path, outtyp
               "user_seconds": round(after.ru_utime - before.ru_utime, 1),
               "peak_rss_kib": after.ru_maxrss,
               "allowed_warnings": allowed,
-              "allowed_seen": [line for line in log_lines(proc.stdout) if line in allowed],
+              "allowed_seen": exempted_lines(proc.stdout, allowed),
               "stopping_lines": [scrub(line) for line in stopping_lines(proc.stdout, allowed)],
               "log_sha256": mf.sha256_file(log)}
     if out_file.is_file():

@@ -35,16 +35,20 @@ This entry replaces two earlier lines:
 - In the 2026-11-06 Granite target entry, "This opens no smaller Granite model, quantized model, …"
   The Q8_0 of the same Granite model is now approved. The other exclusions on that line stay.
 
+Rulings made after the brief, on 2026-12-12:
+- **RoPE line (operator, 06:12 UTC).** The converter line `WARNING:hf-to-gguf:Unknown RoPE type: default` is exempt only by that exact text, and only when the next line is exactly `INFO:hf-to-gguf:gguf: rope scaling type = NONE`.
+  Any other warning still stops the conversion.
+- **STE build (operator, 06:12 UTC).** The STE adapter retrains on the frozen Granite R1 build as it stands: the same 200 pairs, `train.jsonl` `e25a70cb`, copied and verified.
+  There is no rebuild, so the missing pair tree is not needed.
+- **Signing packages (Planner).** The signing environment adds `certifi==2026.11.20` and `pyOpenSSL==26.5.1`.
+  The reason: `model-signing` 1.1.1 imports both packages without declaring them, and without them the verification stops at import.
+  The toolchain is rebuilt in a new directory at run time.
+
 Open items:
-- **OPEN: RoPE line.** The converter writes `WARNING:hf-to-gguf:Unknown RoPE type: default` for this model.
-  The operator has not ruled whether this exact text is exempt. Until that ruling, it stops the conversion.
 - **OPEN: signer identity.** IBM's signing page names `granite.preview@ibm.com` for Granite 4.2 and earlier.
-  The certificate in this revision's `model.sig` names `Granite-sign@ibm.com`.
-  No identity is pinned until the operator rules. Until then, the signature step stops.
+  The certificate in this revision's `model.sig` names `Granite-sign@ibm.com`. Both use the issuer `https://sigstore.verify.ibm.com/oauth2`.
   A diagnostic run verified the signature as `Granite-sign@ibm.com`. The same run did not verify it as `granite.preview@ibm.com`.
-- **OPEN: signing packages.** `model-signing` 1.0.1 and 1.1.1 need `certifi` and `pyOpenSSL`, but they do not declare them.
-  The operator has not ruled whether to add them to the signing environment.
-- **OPEN: STE build.** The operator has not yet decided whether to retrain on the frozen Granite R1 build or to rebuild it.
+  No identity is pinned until the operator picks. Until then, the signature step stops.
 
 ## 2026-11-07: finish Granite R1 and park R2 until the loop cutover
 

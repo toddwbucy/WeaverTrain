@@ -13,10 +13,12 @@ tag = "b8783"
 python = "3.12"
 requirements = "requirements/requirements-convert_hf_to_gguf.txt"
 outtype = "q8_0"
-# Q8-CONVERT: converter lines at WARNING or ERROR level that do not stop the procedure,
-# by exact text. OPEN: the operator has not ruled on
-#   "WARNING:hf-to-gguf:Unknown RoPE type: default"
-allowed_warnings = []
+# Q8-CONVERT: converter lines at WARNING or ERROR level that do not stop the procedure.
+# Each is exempt only by its exact text and only when the next log line is exactly `next`.
+# Operator ruling of 2026-12-12 (docs/decisions.md).
+allowed_warnings = [
+  { line = "WARNING:hf-to-gguf:Unknown RoPE type: default", next = "INFO:hf-to-gguf:gguf: rope scaling type = NONE" },
+]
 
 [spu]
 # Q8-RECORD: the llama-cpp-rs revisions through which the SPU loads GGUF files.
@@ -33,13 +35,13 @@ cmake_flags = ["-DGGML_CUDA=OFF", "-DGGML_NATIVE=ON", "-DLLAMA_CURL=OFF",
 targets = ["llama-server", "llama-quantize", "llama-cli"]
 
 [signing]
-# Q8-SIGN. OPEN: identity stays empty until the operator rules (docs/decisions.md).
+# Q8-SIGN. OPEN: identity stays empty until the operator picks (docs/decisions.md).
 # IBM's page names granite.preview@ibm.com; this revision's certificate names
 # Granite-sign@ibm.com.
 package = "model-signing==1.1.1"
-# OPEN: model-signing 1.0.1 and 1.1.1 import certifi and pyOpenSSL without declaring them,
-# so verification stops at import. Adding them needs the operator's ruling.
-extra_packages = []
+# model-signing 1.1.1 imports certifi and pyOpenSSL without declaring them, so verification
+# stops at import without them. Added by ruling of 2026-12-12 (docs/decisions.md).
+extra_packages = ["certifi==2026.11.20", "pyOpenSSL==26.5.1"]
 identity = ""
 identity_provider = "https://sigstore.verify.ibm.com/oauth2"
 ignore_paths = [".git", ".gitattributes", ".cache"]

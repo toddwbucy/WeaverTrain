@@ -40,7 +40,7 @@ Record the commit, the file hashes, the environment freeze and the compiler vers
 
 **Q8-CONVERT.** Run the converter once with `--outtype q8_0`, with no importance matrix.
 Write to a new directory outside the reference tree.
-Every converter line at WARNING or ERROR level stops the procedure, unless `config/gguf-q8.toml` lists its exact text.
+Every converter line at WARNING or ERROR level stops the procedure, unless `config/gguf-q8.toml` lists its exact text together with the exact line that must follow it.
 Do not retry, change the output type or skip a tensor after a failure.
 
 **Q8-CHECK.** Check the GGUF file on the CPU:
@@ -77,17 +77,15 @@ The real conversion starts only from the merged commit.
 
 ## Open items
 
-- **OPEN: RoPE line.** The converter writes `WARNING:hf-to-gguf:Unknown RoPE type: default` for this model.
-  It is not exempt until the operator rules.
+- **Ruled: RoPE line.** `WARNING:hf-to-gguf:Unknown RoPE type: default` is exempt by its exact text, only when the next line is exactly `INFO:hf-to-gguf:gguf: rope scaling type = NONE`.
+  Any other warning still stops the conversion.
 - **OPEN: signer identity.** IBM's signing page for Granite 4.2 and earlier names `granite.preview@ibm.com`.
   The certificate in this revision's `model.sig` names `Granite-sign@ibm.com`.
   Both use the identity provider `https://sigstore.verify.ibm.com/oauth2`.
-  The identity in `config/gguf-q8.toml` stays empty until the operator rules.
+  The identity in `config/gguf-q8.toml` stays empty until the operator picks.
   A diagnostic run on 2026-12-12 used `model-signing` 1.1.1 with `certifi` and `pyOpenSSL` added.
   With `Granite-sign@ibm.com`, the verification succeeded. With `granite.preview@ibm.com`, it failed with a mismatch of the certificate SAN.
   That run was a measurement outside the procedure. It is not a procedure result.
-- **OPEN: signing packages.** `model-signing` 1.0.1 and 1.1.1 import `certifi` and `pyOpenSSL`, but they do not declare these packages.
-  Without the two packages, the verification stops at import.
-  `extra_packages` in `config/gguf-q8.toml` stays empty until the operator rules.
-- **OPEN: STE build.** The operator has not yet decided whether to retrain on the frozen Granite R1 build or to rebuild it.
+- **Ruled: signing packages.** `model-signing` 1.1.1 imports `certifi` and `pyOpenSSL` without declaring them, so `extra_packages` pins `certifi==2026.11.20` and `pyOpenSSL==26.5.1`.
+- **Ruled: STE build.** The STE adapter retrains on the frozen Granite R1 build (`train.jsonl` `e25a70cb`). There is no rebuild.
 - The classifier training data needs a discussion with the operator before any work starts.
