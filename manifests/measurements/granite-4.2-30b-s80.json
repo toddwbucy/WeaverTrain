@@ -1,0 +1,74 @@
+{
+  "kind": "measurement",
+  "name": "granite-4.2-30b-s80",
+  "files": [
+    {
+      "path": "compare.json",
+      "size": 206325,
+      "sha256": "b651722c4c88eae1ae00775d6964b064b79a2bf11f0f4c67a6f67e4b84aef043",
+      "upstream": null
+    },
+    {
+      "path": "measurement.json",
+      "size": 49514,
+      "sha256": "be177f6e4f1f7b143ade6a6073965dbb3acbc87e0918a69d90ae39b0e5c19205",
+      "upstream": null
+    },
+    {
+      "path": "perplexity-q8.log",
+      "size": 12107,
+      "sha256": "bc913dd943f561de9b7d85f1016422adbb59fe769489f803c4e9b30b24c46619",
+      "upstream": null
+    },
+    {
+      "path": "perplexity-reference.log",
+      "size": 12104,
+      "sha256": "ec9f76d2d516068e34bbb98a3c0b2c62d6cc55e9ce6e703a121466326156e891",
+      "upstream": null
+    },
+    {
+      "path": "server-compare.log",
+      "size": 44094,
+      "sha256": "c11ecb2d032ae60fc25135f391b50e74dd1dd24d762c879d382b74b6de7b92d5",
+      "upstream": null
+    },
+    {
+      "path": "server-fit.log",
+      "size": 213378,
+      "sha256": "51dbd97bf70616d4d9075dc71bf6c97d7b74b7d238baa6c998d33596cb339b78",
+      "upstream": null
+    },
+    {
+      "path": "server-speed.log",
+      "size": 443595,
+      "sha256": "7e1a1a392f4e5ece3d79a52fe56e6324d14826c65a786b0c4cee2ec927985268",
+      "upstream": null
+    },
+    {
+      "path": "text-ids.json",
+      "size": 277436,
+      "sha256": "c69698fb2344180a2641852453884c09472eba5f549075ba97ed8ef095f0b18b",
+      "upstream": null
+    },
+    {
+      "path": "text.txt",
+      "size": 177445,
+      "sha256": "0f834c691ce5c8bdf907871df9b421620a255afad4ce46c9e233742b5a5a868f",
+      "upstream": null
+    }
+  ],
+  "source": {
+    "engine": "llama-cpp-gguf",
+    "caveat": "CUDA build with CCCL 3.5.0, outside the SPU's CCCL window (3.1.4 to 3.3.4): this measures our Q8_0 on CUDA, not the SPU's build",
+    "inputs": {
+      "q8": "4022bccb793a5afd78b4b7f6e1d90fe880594dfab146f6b32b660fb9a82f6bc5",
+      "reference": "1358f329bfd43bf78138b69763c1d5e3392377faa19c7578261324a373651585"
+    },
+    "toolchain_commit": "e21cdc11a0461d8b0cbd28cc356d993bf6be7282"
+  },
+  "local_dir_name": "granite-4.2-30b-s80-run1",
+  "schema": "weaver-train/tree-manifest/v1",
+  "created_at": "2026-12-13T00:02:47+00:00",
+  "tree_hash": "9e2989bfff59b67f81a086731e4eed6a5e241808a849edafeabb96795f0ec472",
+  "total_bytes": 1435998
+}
