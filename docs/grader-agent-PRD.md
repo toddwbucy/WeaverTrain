@@ -72,7 +72,7 @@ The agent runs the lists through the model, checks each output, gives the person
 5. The agent applies the forward bar and reports.
 
 **Flow B: reverse data.**
-1. The picked forward adapter translates the reverse source pool.
+1. The picked forward adapter translates the reverse source pool. That is the 500-segment kit minus the 100 forward held-out segments, by trajectory UUID: 400 segments.
 2. The agent checks the outputs, runs the round trip, and keeps the pairs that pass.
 3. It splits them into reverse training and reverse held-out with a fixed seed, seals them, and hands them to WeaverTrain.
 

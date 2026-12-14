@@ -48,7 +48,7 @@ The first adapters:
 |---|---|---|
 | Forward held-out | 100 segments, IDs `t001` to `t100` (the 100-segment kit) | input sha256 `b72e736069c4b05936460478f68c9b4fb9c167e3ae4f37d85d8489024a288af8`; source seed 2030 |
 | Training sample | 50 sources from the 200 training pairs, seed 2034 | ordered IDs sha256 `e186c3bdbd87bff4a2a2585301e7e8277526226b95282f9d4536e94cdfaa1fd9` |
-| Reverse source pool | The 500-segment kit minus every trajectory UUID of the 100-segment kit | kit sha256 `1e80e935c0008e0ca44dd9af633f3f0c29678f1799d0cb62d816102ca4ff489c` |
+| Reverse source pool | The 500-segment kit minus every trajectory UUID of the 100-segment kit (the forward held-out set): 400 segments | kit sha256 `1e80e935c0008e0ca44dd9af633f3f0c29678f1799d0cb62d816102ca4ff489c` |
 | Forward system prompt | The folded STE prompt | sha256 `0fe2ee35a59f6b1e30734af4d7a72e32bd6dbc0e728abc98e32e2c609dad07ed` |
 | Checker bundle | Limits and checks | sha256 `e21370fcd140a4bb5e7a0d2dd415c58d8ecead9333a9e730adb66ab96e7a851c` |
 | Approved word list | Checker lexicon | sha256 `c622bc230bc0c29512ef16990f527bf32a5ffaffbe955f73751251a7e5ab4693` |
