@@ -41,8 +41,15 @@ This stack is documents only. It adds no code, no data and no run.
 
   WeaverTrain cannot read the other repositories. The Spec marks each need that this description does not cover as an open item.
 
+## The approved design (2026-12-14)
+
+After the first draft, the operator approved the agent design: an agent is a model, one fixed loop, and a database the operator manages. The agent works inside in STE.
+The grader is the first job the agent runs on itself: the fixed loop over a sample table with columns A to E, one pass per column, with the context cleared between passes, then a grade per row.
+The PRD and Spec follow that design. The checks, the frozen sets, the 400-segment reverse source and the bars carry over from the first draft.
+
 ## Limits
 
 - No ASD-STE100 text goes into these documents. The word list and the forward prompt come from the standard, so the documents name them only by hash.
 - No host names, addresses or accounts.
+- No text from the operator's own conversations. The Spec names that sample set as an input the operator supplies.
 - No string-overlap score is a bar anywhere.

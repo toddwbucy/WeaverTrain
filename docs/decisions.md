@@ -19,6 +19,19 @@ The operator then ruled that the evaluation is the first loop agent, in his word
 - WeaverTrain does not build the score runner, the round-trip driver or the review page.
 - WeaverTrain trains and seals the adapters, and hands each one over as an F32 LoRA GGUF.
 
+Later the same day the operator approved the agent design: an agent is a model, one fixed loop, and a database the operator manages. The agent works inside in STE.
+- The STE adapter translates plain English in and the answer back out.
+- Classification is a plain lookup on STE text. The classifier adapter is out for now.
+- The grader is the first job the agent runs on itself, over a sample table with columns A to E:
+  - A: plain English;
+  - B: STE;
+  - C: back to English;
+  - D: STE again;
+  - E: more hops.
+  Each column is built in its own pass, with the context cleared between passes.
+- A against C is the anchor grade. B against D is a mechanical comparison.
+- A person checks about 50 rows for agreement, beside the full hand review.
+
 [`docs/grader-agent-brief.md`](grader-agent-brief.md) gives the scope.
 
 ## 2026-12-12: measure the sealed Q8_0 on CUDA (s80)

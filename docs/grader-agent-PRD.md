@@ -1,125 +1,159 @@
-# PRD: the grader agent for the STE adapter
+# PRD: the grader, the STE adapter's report card
 
 **Date:** 2026-12-14. **Status:** draft. **Parent:** [`docs/grader-agent-brief.md`](grader-agent-brief.md).
 **Spec:** [`docs/grader-agent-Spec.md`](grader-agent-Spec.md).
 
 Clause names, file paths, keys and code spans are technical names.
 
-## 1. Problem
+## 1. The design it fits
 
-WeaverTrain trains one LoRA adapter on Granite 4.2 30B. The adapter translates technical English into ASD-STE100 Simplified Technical English (STE) and back.
-We must know, with evidence, whether each adapter is good enough to use in the loop:
-- Does the forward output obey STE?
-- Do the meaning, the intent and every datum survive in both directions?
-- Is a new adapter at least as good as the adapter it replaces?
+The operator approved the agent design on 2026-12-14: an agent is a model, one fixed loop, and a database the operator manages.
+- The agent works inside in ASD-STE100 Simplified Technical English (STE).
+- The STE LoRA adapter, trained by WeaverTrain on Granite 4.2 30B, translates plain English in and translates the answer back out.
+- Classification is a plain lookup on STE text: approved verbs plus domain words.
 
-Today this evaluation is a set of WeaverTrain scripts and a separate grader session. The operator ruled that it becomes the first loop agent on the platform.
-The agent runs the lists through the model, checks each output, gives the person a clear page to grade, and reports.
+## 2. Problem
 
-## 2. Users
+The whole agent depends on one adapter that translates both ways without losing meaning. We must know, with evidence:
+- Does the STE obey the rules?
+- Do the intent, the meaning and every datum survive the trip into STE and back?
+- Is a new adapter at least as good as the one it replaces?
+- Where does STE fail to say what plain English says?
 
-- **The operator (Todd)** grades every answer by hand in Weaver Web and reads the report. He reads with dyslexia in mind: large plain type, short lines, one item at a time, no clutter.
-- **WeaverTrain** hands over adapters and frozen inputs, and receives the sealed reverse pairs for its second training stage.
-- **The loop builder** builds the agent from the Spec.
+## 3. What the grader is
 
-## 3. Goals
+The grader is the first job the agent runs on itself. It is not new machinery: it is the fixed loop over the rows of one table in agent state.
 
-1. **Run every evaluation from installed state,** with the same base model the loop uses: our sealed Q8_0, with the adapter that the request names.
-2. **Check every output deterministically.**
-   - STE rules: the checker and the approved word list.
-   - Placeholders, numbers and identifiers kept.
-   - No empty output and no copy of the input.
-3. **Show every answer to the person,** in full, for Correct or Incorrect and a note.
-   - The model's own grade and the arm stay hidden until the person grades that item.
-   - Each click is saved at once, so the review can stop and resume.
-4. **Apply the bars the operator picked,** with their margins and intervals, and say pass or fail per direction.
-5. **Run the round trip** as a diagnostic:
-   - English to STE;
-   - STE to English;
-   - a compare of the two English texts.
-   Each pass is in a fresh context. The round trip shows where the adapter fails, so training can focus there.
-6. **Make the reverse pairs** from accepted forward outputs, seal them, and hand them to WeaverTrain.
-7. **Keep every record:** inputs by hash, every output, every check, every verdict and every note.
+**The table,** in the operator's words:
+- "Column A is the source sentence in plain English."
+- "Column B is A translated into STE100."
+- "Column C is B translated back into plain English."
+- "Column D is C translated into STE again."
+- "Column E continues the bounce if we want more hops."
 
-## 4. Non-goals
+**How it runs:**
+- Each column is built in its own pass, and the model context is cleared between passes.
+- Then the context is cleared once more, and the agent grades every row.
 
-- Training, merging or exporting adapters. WeaverTrain does that.
-- Changing the base model.
+**The grades:**
+- **A against C is the anchor:** did the meaning survive, judged in plain English?
+- **B against D** compares two STE strings mechanically. No model judges meaning.
+- **D to E and on:** does the STE settle, or drift?
+- **Gap rows:** a row that settles fast but misses A lost its meaning in the first hop, because STE could not say it. These rows map the gaps in the vocabulary.
+- A consistent error can make B and D match while the meaning is gone, so A against C stays the anchor.
+
+## 4. Users
+
+- **The operator (Todd)** manages the database, supplies samples, grades by hand in Weaver Web, and reads the report. He reads with dyslexia in mind: large plain type, short lines, one item at a time, no clutter.
+- **WeaverTrain** hands over adapters and frozen inputs, and receives sealed reverse pairs for its second training stage.
+- **The loop builder** builds the passes, grades and pages from the Spec.
+
+## 5. Goals
+
+1. **Bounce every sample row** A → B → C → D (and on, if asked), one pass per column, with a cleared context each time. Use the sealed Q8_0 base and the adapter under test.
+2. **Check every column without a model:**
+   - STE rules on B and D;
+   - placeholders, numbers and identifiers kept;
+   - no empty output, no copy, no wrapper text.
+3. **Grade every row:**
+   - A against C, by the model, on meaning and intent;
+   - B against D, mechanically;
+   - settle or drift;
+   - gap rows.
+4. **Have a person check the grades** on a sample of about 50 rows, and report the agreement as its own number.
+5. **Keep the operator's full hand review** beside the agreement sample:
+   - Correct or Incorrect and a note per answer;
+   - the agent's grade hidden until he grades;
+   - saved as he goes.
+6. **Apply the bars the operator picked,** with margins and intervals.
+7. **Make the reverse pairs** for the second training stage, seal them, and hand them back.
+8. **Feed two live uses from the same pairs:**
+   - the risky-words table, a tripwire on raw input;
+   - the B-against-D comparison on every turn's outbound text.
+
+## 6. Non-goals
+
+- Training, merging or exporting adapters.
+- A classifier model.
 - A string-overlap score (BLEU, chrF or similar) as a bar. Translation is judged on intent and meaning, never word for word.
-- Using the round-trip self-grade as a bar, or in place of the person.
-- Pooling these results with `python-hf` results. The engine label is `llama-cpp-gguf`.
+- B against D, settle, or the agent's own grade as a bar, or in place of the person.
+- Pooling with `python-hf` results.
 
-## 5. The two directions
+## 7. Samples
 
-**Forward (English to STE).**
-- The input is one technical English text from an agent record, with code masked as `[[Cn]]` placeholders.
-- The output must obey STE and keep the meaning and every placeholder.
-- The bar compares the new adapter with the old one, Granite R1 epoch 2.
+| Set | Rows | Purpose |
+|---|---|---|
+| Forward held-out | 100 | The frozen set the bars read. |
+| Training sample | 50 | Fit, not quality. |
+| Reverse pool | 400 | The 500-segment kit minus the 100 forward held-out segments, by trajectory UUID. Source of the reverse pairs. |
+| Existing samples | about 1,000 | The samples already made. The operator names the set. |
+| Conversations | the operator's choice | A harder set from the operator's own Claude Code conversations. His typed messages test the messy way in. The model's replies test the clean internal text. |
 
-**Reverse (STE to English).**
-- The input is an accepted STE translation.
-- The output must be fluent technical English with the same intent, meaning and data as the original English.
-- The original English is the known good.
-- The bar compares the adapter with the untrained base model under the same reverse prompt.
+The operator supplies the conversations set. It never enters a repository or a report.
 
-## 6. Flows
+## 8. Flows
 
-**Flow A: forward evaluation.**
-1. WeaverTrain hands over four epoch adapters.
-2. The agent runs the base model (twice, for the decode margin), the old adapter and the four epochs on the forward held-out set and the training sample.
-3. It checks every output, and picks one epoch by a fixed rule.
-4. The person grades every accepted answer of the old adapter and of the picked epoch.
-5. The agent applies the forward bar and reports.
+**Flow A: forward.**
+1. WeaverTrain hands over the four forward epochs.
+2. The grader bounces the held-out set and the training sample for:
+   - the base, twice, for the decode margin;
+   - the old adapter (Granite R1 epoch 2);
+   - each new epoch.
+3. It picks one epoch by a fixed rule.
+4. The operator reviews every accepted B of the old adapter and the picked epoch.
+5. The forward bar is applied.
 
-**Flow B: reverse data.**
-1. The picked forward adapter translates the reverse source pool. That is the 500-segment kit minus the 100 forward held-out segments, by trajectory UUID: 400 segments.
-2. The agent checks the outputs, runs the round trip, and keeps the pairs that pass.
-3. It splits them into reverse training and reverse held-out with a fixed seed, seals them, and hands them to WeaverTrain.
+**Flow B: reverse pairs.**
+1. The picked epoch bounces the reverse pool.
+2. A row whose B is accepted, whose C passes the data checks, and whose A against C is faithful or minor drift becomes a pair: B as source, A as the known good.
+3. The pairs are split, sealed and handed back.
 
-**Flow C: reverse and final evaluation.**
+**Flow C: stage two.**
 1. WeaverTrain hands over the stage-two epochs.
-2. The agent runs both directions on their held-out sets, and the base model on the reverse held-out set.
-3. It runs the round trip.
-4. The person grades every reverse answer of the picked epoch and of the base, and the forward answers again for the final adapter.
-5. The agent applies both bars and reports.
+2. The grader runs both directions and the base, and picks one epoch for both directions.
+3. The operator reviews the reverse answers and the forward answers again.
+4. Both bars are applied.
 
-## 7. The review page
+**Flow D: agreement.** For any run, a fixed-seed sample of about 50 rows goes to the person:
+- A and C, Correct or Incorrect, and a note;
+- the agent's grade is shown only after he grades.
 
-The page is one item per screen, in Weaver Web.
+## 9. The review page
 
-**For a forward item:** the original English and the STE.
+The review page is in Weaver Web, one item per screen.
+- **Texts:**
+  - Forward: A and B.
+  - Reverse: the known good English, the STE, and C.
+  - Agreement: A and C.
+- **Type:** large plain type, short lines, side by side.
+- **Controls:**
+  - **Correct** and **Incorrect**, with optional reasons under Incorrect: minor drift, meaning lost, data altered, still STE, STE source lost meaning;
+  - a note box on every item;
+  - Previous and Next, keyboard keys, and a progress line.
+- **Hidden:**
+  - The deterministic marks and the agent's grade appear only after the verdict is saved.
+  - The arm and the epoch stay hidden until grading closes.
+- **Saving:** each click is saved at once.
 
-**For a reverse item:**
-- the original English (the known good);
-- the STE the model saw;
-- the back-translation.
-
-**The texts:** side by side, large plain type, short lines.
-
-**Controls:**
-- two buttons, **Correct** and **Incorrect**;
-- under Incorrect, optional reasons: minor drift, meaning lost, data altered, still STE, the STE source lost meaning;
-- a note box on every item;
-- Previous and Next, keyboard keys, and a progress line ("41 of 150").
-
-**What stays hidden:**
-- The deterministic marks and the model's self-grade appear only after the person saves a verdict on that item.
-- The arm, the adapter and the epoch stay hidden until grading closes.
-
-## 8. What success looks like
+## 10. What success looks like
 
 - The operator grades a full review in one or more sittings and loses no verdict.
-- The report gives each bar with its counts, margin, interval and result, and the operator can trace any number to its items.
-- The diagnostic shows which kinds of text, rules and drift fail most.
+- The report gives each bar with counts, margin, interval and result.
+- It gives the agreement number, and the gap rows that show where STE cannot say what plain English says.
 - WeaverTrain receives sealed reverse pairs it can verify by hash.
+- The risky-words table and the live B-against-D check use the same code as the grader.
 
-## 9. Open items for the platform
+## 11. What the platform must provide that does not exist yet
 
-These come from the Spec. Each needs an answer from the platform before the loop is built:
-1. **Fresh contexts.** Can the model server run a call in a fresh context, with no prompt cache and no shared slot?
-2. **Decoding controls.** Greedy decoding, the token limit, stop strings, and per-token data for ties.
-3. **Tokens.** Token counts per call, and a tokenizer check for the 32,768-token limit.
-4. **The checker.** Can the loop program carry the STE checker as a module, or must it be rewritten?
-5. **Hidden fields.** Can Weaver Web hide fields until a verdict is saved, and show one item per screen?
-6. **Handing data back.** How do sealed records leave the appliance for WeaverTrain?
-7. **Restricted content.** The word list and the forward prompt derive from ASD-STE100. They must install locally and never enter a public repository.
+1. Clearing the model context between passes on one agent: a fresh context per call, with no prompt cache and no shared slot.
+2. A fixed loop that writes one column per pass, over all rows, before the next pass.
+3. Decoding controls and token counts.
+4. The STE checker inside the loop.
+5. Weaver Web fields hidden until a verdict is saved, one item per screen, each click saved at once.
+6. A way for a sealed table to leave the appliance.
+
+**For the operator:**
+- name the "about 1,000" set;
+- confirm the reverse bar, the reading of his forward bar, and the risky-word alignment.
+
+The Spec lists these as OPEN items.
