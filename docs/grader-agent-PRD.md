@@ -68,7 +68,7 @@ The grader is the first job the agent runs on itself. It is not new machinery: i
 6. **Apply the bars the operator picked,** with margins and intervals.
 7. **Make the reverse pairs** for the second training stage, seal them, and hand them back.
 8. **Feed two live uses from the same pairs:**
-   - the risky-words table, a tripwire on raw input;
+   - the risky-words table, a tripwire on raw input. Candidate rows also come from the operator's own typed messages in his session logs, mined under him. A person confirms each row before it enters.
    - the B-against-D comparison on every turn's outbound text.
 
 ## 6. Non-goals
@@ -86,7 +86,7 @@ The grader is the first job the agent runs on itself. It is not new machinery: i
 | Forward held-out | 100 | The frozen set the bars read. |
 | Training sample | 50 | Fit, not quality. |
 | Reverse pool | 400 | The 500-segment kit minus the 100 forward held-out segments, by trajectory UUID. Source of the reverse pairs. |
-| Existing samples | about 1,000 | The samples already made. The operator names the set. |
+| Existing samples | 900 | The two batch-200 source sets (one segment per trajectory, fixed seed) and the 500-segment kit, named by their pinned digests. |
 | Conversations | the operator's choice | A harder set from the operator's own Claude Code conversations. His typed messages test the messy way in. The model's replies test the clean internal text. |
 
 The operator supplies the conversations set. It never enters a repository or a report.
@@ -152,8 +152,6 @@ The review page is in Weaver Web, one item per screen.
 5. Weaver Web fields hidden until a verdict is saved, one item per screen, each click saved at once.
 6. A way for a sealed table to leave the appliance.
 
-**For the operator:**
-- name the "about 1,000" set;
-- confirm the reverse bar, the reading of his forward bar, and the risky-word alignment.
+The operator answered his four questions on 2026-12-14. The Spec writes them in: the existing sample set, both bars, and the risky-word alignment with a person confirming each row.
 
-The Spec lists these as OPEN items.
+The Spec lists the platform items as OPEN items.

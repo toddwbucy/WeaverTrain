@@ -62,10 +62,16 @@ The first adapters:
 | `heldout` | 100 | The forward held-out set: IDs `t001` to `t100`, the 100-segment kit. Fixed, source seed 2030. | input sha256 `b72e736069c4b05936460478f68c9b4fb9c167e3ae4f37d85d8489024a288af8` |
 | `training_sample` | 50 | 50 sources of the 200 training pairs, seed 2034. They measure fit, not quality. | ordered IDs sha256 `e186c3bdbd87bff4a2a2585301e7e8277526226b95282f9d4536e94cdfaa1fd9` |
 | `reverse_pool` | 400 | The 500-segment kit minus every trajectory UUID of the 100-segment kit. | kit sha256 `1e80e935c0008e0ca44dd9af633f3f0c29678f1799d0cb62d816102ca4ff489c` |
-| `existing` | about 1,000 | The samples already made, as the operator names them. **OPEN 8:** the operator identifies this set and its hash. | recorded at install |
+| `existing` | 900 | The operator's choice (2026-12-14): the two batch-200 source sets and the 500-segment kit. The batch sets hold 200 trajectories each, with 6,931 and 6,922 eligible segments. So the set takes one narration or final segment per batch trajectory, drawn with a fixed seed, plus the 500 kit segments: 400 + 500 rows. | batch-200 source sha256 `de201c0f342be8a12ff376b81b87d1e8078e8bb8dc874a56b3fc1a6d4f9c890e`; batch-200-2 source sha256 `4214931200cefdd05977c0d0cbfcb69376f205d4da07c423fe955d6fd4b7f5b4`; kit sha256 `1e80e935c0008e0ca44dd9af633f3f0c29678f1799d0cb62d816102ca4ff489c`; seed and drawn IDs recorded at install |
 | `conversations` | operator's choice | The harder set: from the operator's own Claude Code conversations. Typed messages are kind `typed`, and test the messy way in. Model replies are kind `reply`, and test the clean internal text. | recorded at install |
 
 The `conversations` set is an input that the operator supplies and installs. It never enters a repository, a report body or a pull request.
+
+The `existing` set overlaps other sets:
+- The batch sets contain the 200 training pairs' trajectories, so those rows measure fit, not quality.
+- The kit contains `heldout` and `reverse_pool`.
+
+A segment that is in two sets keeps one `row_id` and is tagged with each set. The bars read only `heldout` and the reverse held-out pairs.
 
 **GRADER-DISJOINT.** No trajectory UUID of `heldout` ever becomes a reverse training pair.
 The agent checks this by UUID before it seals reverse pairs. Row numbers or segment IDs alone are not enough.
@@ -87,7 +93,7 @@ Every row carries:
 | Table | Key | Columns (type) | Kind |
 |---|---|---|---|
 | `ste_words` | `word` | `word` text, `part` text, `status` text (approved, forbidden, domain), `note` text | in |
-| `risky_words` | `word` | `word` text (plain English), `ste_verbs` json, `rows` json, `count` integer | out, filled by GRADER-RISKY |
+| `risky_words` | `word` | `word` text (plain English), `ste_verbs` json, `rows` json, `count` integer, `source` text (grader or typed_logs), `confirmed_by` text, `confirmed_at` text | out, confirmed rows only (GRADER-RISKY) |
 | `prompts` | `name` | `name` text (to_ste, to_english, grade), `sha256` text, `text` text | in |
 | `adapters` | `name` | `name` text, `gguf_sha256` text, `peft_tree` text, `run_tree` text, `epoch` integer, `stage` text, `base_sha256` text | in, extended per handover |
 | `samples` | `row_id` | `row_id` text, `set` text, `kind` text, `uuid` text, `a_text` text, `code_map` json, `length_bin` integer | in |
@@ -278,14 +284,14 @@ A reverse row starts at B: its B is the sealed STE, its A is the known good, and
 
 **GRADER-BAR-FORWARD** (the operator's bar). The forward direction of the new adapter passes when both hold:
 1. **Accepted count:** its accepted B count on `heldout` is at least the old adapter's count minus the Q8 decode margin. The margin is the absolute difference between the two base runs.
-2. **No rise in errors:** in the blind review, its count of Incorrect verdicts is no higher than the old adapter's. This count leaves out Incorrect verdicts whose only reason is minor drift, so it counts wrong meaning and data altered, as the operator worded the bar. Minor drift is reported apart. The operator confirms this reading of the two buttons.
+2. **No rise in errors:** in the blind review, its count of Incorrect verdicts is no higher than the old adapter's. This count leaves out Incorrect verdicts whose only reason is minor drift, so it counts wrong meaning and data altered, as the operator worded the bar. Minor drift is reported apart. The operator confirmed this reading on 2026-12-14.
 
 It applies to the picked forward epoch, and again to the picked stage-two epoch.
 
-**GRADER-BAR-REVERSE** (proposed; the operator confirms it). The reverse direction passes when all hold:
+**GRADER-BAR-REVERSE** (the operator's bar, 2026-12-14). The reverse direction passes when all hold:
 1. **Checks:** its count of reverse held-out C that pass checks 2 to 5 is at least the base's count minus the reverse margin. The reverse margin comes from the base's two runs.
 2. **No more errors:** its share of Incorrect verdicts is no higher than the base's.
-3. **Optional floor:** at most 10% Incorrect, if the operator keeps it.
+3. **Floor:** at most 10% of its reviewed reverse answers are Incorrect.
 
 **GRADER-INTERVAL.** Every count goes with its 95% interval. At about 63 answers per arm, a 10% Incorrect rate is known to about ±7 points, and a difference between two arms to about ±10 points.
 "No rise" means "no rise these counts can show".
@@ -298,7 +304,11 @@ No string-overlap score is a bar. B against D, settle and agreement are reported
 - Each plain-English word or phrase of A is mapped to the STE verb that B used for it, where the A-against-C grade was not faithful, or the row is a gap.
 - The table counts how often each mapping appears, and names the rows.
 - The live loop uses it as a tripwire on raw input: a risky word in a typed message marks that turn for care.
-- How a word of A is aligned to a verb of B is **OPEN 9**. The simplest sound start is the words of A that are absent from `ste_words` beside the verbs of B that are absent from A. The operator confirms the method.
+- **Alignment (the operator's choice, 2026-12-14):** the words of A that are absent from `ste_words`, beside the verbs of B that are absent from A. Each such pairing is a candidate row.
+- **A second source of candidates:** the operator's own typed messages in his Claude Code session logs. Model replies are never used.
+  - The mining runs where the logs live, under the operator.
+  - The logs are an input the operator supplies, like the `conversations` set. No log text enters a repository, a report body or a pull request.
+- **A person confirms each new row** before it enters `risky_words`. Only confirmed rows enter the agent's state. Candidates and their confirmations are kept with the confirming person and time.
 
 **GRADER-LIVE-BD.** The live loop runs the B-against-D comparison of GRADER-GRADE on every turn's outbound text:
 - B is the STE answer, C is its plain-English translation, and D is C translated back to STE.
@@ -338,5 +348,5 @@ WeaverTrain verifies the manifest before it builds stage-two training data.
 | 5 | Weaver Web hides fields until a verdict is saved, shows one item per screen, and saves each click at once. |
 | 6 | A sealed table leaves the appliance for WeaverTrain. |
 | 7 | The ASD-STE100-derived tables install locally and never reach a public repository. |
-| 8 | The operator names the "about 1,000 already made" sample set and its hash. |
-| 9 | The operator confirms how GRADER-RISKY aligns a plain-English word to an STE verb. |
+| 8 | Closed 2026-12-14: the `existing` set is the two batch-200 source sets and the 500-segment kit (GRADER-SAMPLES). |
+| 9 | Closed 2026-12-14: the alignment and the person's confirmation per row (GRADER-RISKY). |
