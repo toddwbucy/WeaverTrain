@@ -302,7 +302,7 @@ No string-overlap score is a bar. B against D, settle and agreement are reported
 
 **GRADER-LIVE-BD.** The live loop runs the B-against-D comparison of GRADER-GRADE on every turn's outbound text:
 - B is the STE answer, C is its plain-English translation, and D is C translated back to STE.
-- A mismatch marks the turn, and does not block it.
+- A mismatch holds the answer and goes on the trace (operator's ruling, 2026-12-14): the answer is not sent, and the trace records B, C, D and the differences.
 - This runs the same normalization and comparison code as the grader, with no model judgment.
 
 ## 11. Report and handing back
