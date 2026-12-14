@@ -119,7 +119,7 @@ The design's sample table, columns A to E, is `bounce`. Its key holds the run, s
 | `bar_inputs` | The numbers each bar reads. |
 | `gaps` | Rows with `gap` true, with their A and B text and the words that changed. |
 | `diagnostic` | Failures grouped by set, kind, length bin, placeholder count, checker rule, settle class and drift kind. |
-| `agreement` | A 2×2 table of agent grade against the person's verdict. |
+| `agreement` | A 2x2 table of agent grade against the person's verdict. |
 
 ## 4. Passes
 
@@ -130,7 +130,7 @@ The design's sample table, columns A to E, is `bounce`. Its key holds the run, s
 | 1 | B | A only | `to_ste` | the adapter under test |
 | 2 | C | B only | `to_english` | the adapter under test |
 | 3 | D | C only | `to_ste` | the adapter under test |
-| 4 and on | E, … | the previous column only | alternate `to_english` and `to_ste` | the adapter under test |
+| 4 and on | E, ... | the previous column only | alternate `to_english` and `to_ste` | the adapter under test |
 | grade | grades | per GRADER-GRADE | `grade` for A against C only | the base, no adapter |
 
 A base-model run (R0) uses no adapter in passes 1 and on.
@@ -213,7 +213,7 @@ An empty output, or an output stopped by the budget, is a failure. It is recorde
 - a fixed-seed sample of about 50 rows, drawn from the graded rows of the run under test, balanced by set and length bin;
 - the person sees A and C, and grades Correct or Incorrect with a note, before the agent's grade is shown.
 
-Agreement between the person and the agent is a reported number of its own: the 2×2 table and the share that agree.
+Agreement between the person and the agent is a reported number of its own: the 2x2 table and the share that agree.
 
 It does not replace GRADER-REVIEW.
 
@@ -257,7 +257,7 @@ That is about 389 answers in all. No sample replaces any of them.
 ## 8. Stages and picks
 
 **GRADER-STAGE-FORWARD.**
-- Runs: the base ×2 (for the decode margin), the old adapter ×1, and each new forward epoch ×1.
+- Runs: the base x2 (for the decode margin), the old adapter x1, and each new forward epoch x1.
 - Sets: `heldout` and `training_sample`, with hops 3.
 - Pick one forward epoch: the most accepted B on `heldout`, with a tie going to the earlier epoch. The rule decides only what is reviewed.
 
@@ -275,7 +275,7 @@ That is about 389 answers in all. No sample replaces any of them.
 The agent grade filters training pairs only. It never filters held-out items, and it is never a bar.
 
 **GRADER-STAGE-TWO.**
-- When the stage-two epochs arrive, run each epoch on `heldout` (forward) and on the reverse held-out pairs (reverse, starting at B), and the base with `to_english` ×2 on the reverse held-out pairs.
+- When the stage-two epochs arrive, run each epoch on `heldout` (forward) and on the reverse held-out pairs (reverse, starting at B), and the base with `to_english` x2 on the reverse held-out pairs.
 - Pick **one** epoch for both directions, because the deliverable is one adapter: the most accepted forward B plus reverse C passing checks 2 to 5, with a tie going to the earlier epoch.
 
 A reverse row starts at B: its B is the sealed STE, its A is the known good, and pass 1 is skipped.
@@ -293,7 +293,7 @@ It applies to the picked forward epoch, and again to the picked stage-two epoch.
 2. **No more errors:** its share of Incorrect verdicts is no higher than the base's.
 3. **Floor:** at most 10% of its reviewed reverse answers are Incorrect.
 
-**GRADER-INTERVAL.** Every count goes with its 95% interval. At about 63 answers per arm, a 10% Incorrect rate is known to about ±7 points, and a difference between two arms to about ±10 points.
+**GRADER-INTERVAL.** Every count goes with its 95% interval. At about 63 answers per arm, a 10% Incorrect rate is known to about +/-7 points, and a difference between two arms to about +/-10 points.
 "No rise" means "no rise these counts can show".
 
 No string-overlap score is a bar. B against D, settle and agreement are reported, never bars.

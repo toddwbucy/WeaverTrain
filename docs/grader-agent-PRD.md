@@ -50,7 +50,7 @@ The grader is the first job the agent runs on itself. It is not new machinery: i
 
 ## 5. Goals
 
-1. **Bounce every sample row** A → B → C → D (and on, if asked), one pass per column, with a cleared context each time. Use the sealed Q8_0 base and the adapter under test.
+1. **Bounce every sample row** A -> B -> C -> D (and on, if asked), one pass per column, with a cleared context each time. Use the sealed Q8_0 base and the adapter under test.
 2. **Check every column without a model:**
    - STE rules on B and D;
    - placeholders, numbers and identifiers kept;
