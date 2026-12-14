@@ -3,6 +3,24 @@
 Operator rulings that set this project's direction, newest first. Each entry gives the
 date, the decision and its reasoning as stated.
 
+## 2026-12-14: the grader agent is the first loop agent (s81)
+
+The operator ruled on the s81 plan:
+- **Run the forward training** (English to STE) with the Granite R1 regime and the frozen build.
+- **Reverse source:** the forward adapter's accepted translations of the 500-segment kit give the reverse pairs (STE to English).
+  The trajectories of the 100-segment kit are the forward held-out set, so they never become reverse training pairs.
+- **One adapter** does both directions. A second stage trains it further on the reverse pairs.
+- **The hand review is full,** not a sample.
+
+The operator then ruled that the evaluation is the first loop agent, in his words:
+"the part where we run it and we grade it and how well it's doing and evaluate it, that part is supposed to be our first agent."
+- WeaverTrain writes the PRD and the Spec of that agent.
+- The platform builds the loop.
+- WeaverTrain does not build the score runner, the round-trip driver or the review page.
+- WeaverTrain trains and seals the adapters, and hands each one over as an F32 LoRA GGUF.
+
+[`docs/grader-agent-brief.md`](grader-agent-brief.md) gives the scope.
+
 ## 2026-12-12: measure the sealed Q8_0 on CUDA (s80)
 
 Step one is sealed: derived tree `4022bccb793a5afd78b4b7f6e1d90fe880594dfab146f6b32b660fb9a82f6bc5`
