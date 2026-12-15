@@ -70,10 +70,12 @@ existing_count = 900
 set_order = ["heldout", "training_sample", "reverse_pool", "existing", "conversations"]
 
 [review]
-# GRADER-BLIND, GRADER-AGREE
-item_seed = 2042
+# GRADER-BLIND: the opaque IDs are keyed by WEAVER_TRAIN_GRADER_ITEM_SECRET in .env, never committed.
+# GRADER-AGREE
 agree_seed = 2043
 agree_count = 50
+# The agent's "minor drift" in the agreement table: "correct", "incorrect", or "pending" (both shown).
+agree_minor_drift = "pending"
 reasons = ["minor drift", "meaning lost", "data altered", "still STE", "STE source lost meaning"]
 
 [reverse]

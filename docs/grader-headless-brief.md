@@ -29,6 +29,8 @@ This brief adds only what the Spec leaves to the platform: the model server, the
 - The state file stays on the machine that runs the program. It is never committed.
 - `install` fills the input tables from a local handover file and records the sha256 of each table's content in `results`.
   Every later turn checks those hashes first, and stops if one differs.
+- `handover` appends a later handover's adapter rows (stage two) to an installed state.
+  Rows already installed must come back unchanged. The adapters table is sealed again, and the record keeps the hash before and after.
 - A segment in two sets keeps one row (GRADER-SAMPLES). Its `set` column holds the set names joined by commas, in the order `heldout`, `training_sample`, `reverse_pool`, `existing`, `conversations`.
 
 **HG-SAMPLES.** `scripts/grader_samples.py` builds the sample file that `install` reads.
@@ -49,6 +51,7 @@ This build is not the SPU's build: CCCL 3.5.0 is outside the SPU's window. Every
 - **The prompt cache is a flag, off by default.**
   - Off: the server runs with `--no-cache-prompt`, and each request sends `cache_prompt: false`.
     Every call must prefill its whole prompt: the server's `prompt_n` must equal the prompt's token count, or the turn stops.
+    The count uses the completion's tokenizing rule (special tokens added and parsed), so a reused first token cannot pass.
   - On: the slot keeps the longest common prefix of the previous call on the same server, which holds at least the system prompt.
     Adapters still never mix, because each server holds one arm.
   - The run records the flag.
@@ -77,13 +80,19 @@ A reply that does not parse is recorded as `unparsed`, with its text. It is neve
 **HG-REVIEW.** The hand checks use plain CSV files, with no front end.
 - `review-out` writes the items with their opaque IDs, the texts, and empty `verdict`, `reasons` and `note` columns.
   The agent's grade and the marks are not in the file.
+- An opaque ID is keyed by a secret in the machine's `.env` and by the row, so it does not follow the order of the runs. Without the secret, an ID does not name its arm.
+- A batch keeps the runs it was made from. A later `review-out` of that batch with other runs is refused.
 - The operator fills `verdict` with `correct` or `incorrect`, optional reasons from the Spec's list, and a note.
 - `review-in` appends each filled row to `verdicts` with the time. A row whose verdict, reasons and note equal the latest entry adds nothing.
 - The agreement number and the 2x2 table come from the `agreement` query.
+  On which side the agent's "minor drift" falls is the operator's call (`agree_minor_drift`). Until he picks, the report gives both.
 - The review files hold sample text. They stay on the machine and are never committed.
 
 **HG-RECORD.** Every result carries the engine label `llama-cpp-gguf`, the base GGUF sha256, the server build, the flags and the cache flag.
 Results are never pooled with `python-hf` results.
+- Each run records the commit and the sha256 of every file the program and the checker read: the program, the prompts, `scripts/ste_check.py`, the four `ste/*.toml` files, the word list, the checker bundle and `config/grader.toml`.
+  A pass whose files differ from the run's stops.
+- A pick, a bar or a review batch compares only runs that share the decode settings, the cache flag, the server flags, the prompts and the code. It refuses others.
 
 ## Order
 

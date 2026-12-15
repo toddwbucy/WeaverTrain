@@ -80,67 +80,99 @@ def adapter_of(db, run: dict) -> dict | None:
     return run["adapter"] and st.get(db, "adapters", name=run["adapter"])
 
 
-def forward_bar(db, cfg: dict) -> dict | None:
-    """GRADER-BAR-FORWARD on the picked forward epoch."""
-    pick = st.result(db, "forward_pick")
+def accepted_heldout(db, run_id: str, h: set[str]) -> int:
+    return sum(gc.accepted((b["checks"] or {}).get("b")) for b in run_rows(db, run_id) if b["row_id"] in h)
+
+
+def c_checks(db, run_id: str) -> tuple[int, int]:
+    rows = run_rows(db, run_id)
+    return sum(gc.checks_2_to_5((b["checks"] or {}).get("c")) for b in rows), len(rows)
+
+
+def forward_bar(db, cfg: dict, stage: str = "forward") -> dict | None:
+    """GRADER-BAR-FORWARD on the picked forward epoch (stage "forward") or on the picked stage-two
+    epoch (stage "stage_two", its forward held-out run and the forward_final review). The old
+    adapter's forward verdicts are reused for the stage-two bar."""
+    pick = st.result(db, "forward_pick" if stage == "forward" else "stage_two_pick")
     if not pick:
         return None
+    p = pick["pick"]
+    new_run = p["run_id"] if stage == "forward" else p["forward_run"]
     h = held(db)
     fwd = [r for r in st.rows(db, "runs") if r["status"] == "completed" and not r["decode"]["reverse"]
            and "heldout" in r["sets"] and not r["decode"].get("only")]
     bases = [r for r in fwd if r["adapter"] is None]
     olds = [r for r in fwd if r["adapter"] == cfg["forward"]["old_adapter"]]
-    acc = lambda run: sum(gc.accepted((b["checks"] or {}).get("b")) for b in run_rows(db, run["run_id"])  # noqa: E731
-                          if b["row_id"] in h)
-    out = {"pick": pick["pick"], "base_runs": [r["run_id"] for r in bases],
-           "old_runs": [r["run_id"] for r in olds], "n": len(h)}
+    out = {"judges": {"stage": stage, "adapter": p["adapter"], "epoch": p["epoch"], "run": new_run},
+           "base_runs": [r["run_id"] for r in bases], "old_runs": [r["run_id"] for r in olds], "n": len(h)}
     if len(bases) != 2 or len(olds) != 1:
         out["status"] = "needs two base runs and one old-adapter run"
         return out
-    margin = abs(acc(bases[0]) - acc(bases[1]))
-    new_acc, old_acc = pick["pick"]["accepted"], acc(olds[0])
-    out["part1"] = {"new_accepted": new_acc, "old_accepted": old_acc, "margin": margin,
-                    "pass": new_acc >= old_acc - margin,
+    diff = st.differences(bases + olds + [st.get(db, "runs", run_id=new_run)])
+    if diff:
+        out["status"] = f"refused: the runs compared differ in {diff}"
+        return out
+    b1, b2 = accepted_heldout(db, bases[0]["run_id"], h), accepted_heldout(db, bases[1]["run_id"], h)
+    margin = abs(b1 - b2)
+    new_acc, old_acc = accepted_heldout(db, new_run, h), accepted_heldout(db, olds[0]["run_id"], h)
+    out["part1"] = {"new_accepted": new_acc, "old_accepted": old_acc, "base_accepted": [b1, b2],
+                    "margin": margin, "pass": new_acc >= old_acc - margin,
                     "new_ci": wilson(new_acc, len(h)), "old_ci": wilson(old_acc, len(h)),
                     "difference_ci": newcombe(new_acc, len(h), old_acc, len(h))}
-    if st.grading_closed(db, "forward"):
-        counts = st.arm_counts(db, "forward")
-        new, old = counts.get(pick["pick"]["adapter"]), counts.get(cfg["forward"]["old_adapter"])
+    kind = "forward" if stage == "forward" else "forward_final"
+    if st.grading_closed(db, kind) and st.grading_closed(db, "forward"):
+        new = st.arm_counts(db, kind).get(p["adapter"])
+        old = st.arm_counts(db, "forward").get(cfg["forward"]["old_adapter"])
         if new and old:
-            out["part2"] = {"new": new, "old": old,
+            out["part2"] = {"new": new, "old": old, "review_kind_new": kind,
                             "pass": new["incorrect_counted"] <= old["incorrect_counted"],
+                            "new_ci": wilson(new["incorrect_counted"], new["items"]),
+                            "old_ci": wilson(old["incorrect_counted"], old["items"]),
                             "difference_ci": newcombe(new["incorrect_counted"], new["items"],
                                                       old["incorrect_counted"], old["items"])}
+        else:
+            out["part2"] = "no review items for one of the arms"
     else:
         out["part2"] = "grading open"
     return out
 
 
 def reverse_bar(db, cfg: dict) -> dict | None:
-    """GRADER-BAR-REVERSE on the picked stage-two epoch."""
+    """GRADER-BAR-REVERSE on the picked stage-two epoch, with 95% intervals."""
     pick = st.result(db, "stage_two_pick")
     if not pick:
         return None
+    p = pick["pick"]
     rev = [r for r in st.rows(db, "runs") if r["status"] == "completed" and r["decode"]["reverse"]
            and not r["decode"].get("only")]
     bases = [r for r in rev if r["adapter"] is None]
-    c_ok = lambda run: sum(gc.checks_2_to_5((b["checks"] or {}).get("c")) for b in run_rows(db, run["run_id"]))  # noqa: E731
-    out = {"pick": pick["pick"], "base_runs": [r["run_id"] for r in bases]}
+    out = {"judges": {"stage": "stage_two", "adapter": p["adapter"], "epoch": p["epoch"], "run": p["reverse_run"]},
+           "base_runs": [r["run_id"] for r in bases]}
     if len(bases) != 2:
         out["status"] = "needs two base reverse runs"
         return out
-    margin = abs(c_ok(bases[0]) - c_ok(bases[1]))
-    new = c_ok(st.get(db, "runs", run_id=pick["pick"]["reverse_run"]))
-    base = max(c_ok(bases[0]), c_ok(bases[1]))
-    out["part1"] = {"new_checks": new, "base_checks": base, "margin": margin, "pass": new >= base - margin}
+    diff = st.differences(bases + [st.get(db, "runs", run_id=p["reverse_run"])])
+    if diff:
+        out["status"] = f"refused: the runs compared differ in {diff}"
+        return out
+    (k1, n1), (k2, n2) = c_checks(db, bases[0]["run_id"]), c_checks(db, bases[1]["run_id"])
+    margin = abs(k1 - k2)
+    new, n = c_checks(db, p["reverse_run"])
+    base, nb = max((k1, n1), (k2, n2))
+    out["part1"] = {"new_checks": new, "n": n, "base_checks": [k1, k2], "compared_base": base, "margin": margin,
+                    "pass": new >= base - margin, "new_ci": wilson(new, n), "base_ci": wilson(base, nb),
+                    "difference_ci": newcombe(new, n, base, nb)}
     if st.grading_closed(db, "reverse"):
         counts = st.arm_counts(db, "reverse")
-        a, b = counts.get(pick["pick"]["adapter"]), counts.get("base")
+        a, b = counts.get(p["adapter"]), counts.get("base")
         if a and b:
-            share = lambda c: (c["incorrect"] - c["source_fault"]) / max(1, c["items"] - c["source_fault"])  # noqa: E731
-            out["part2"] = {"new": a, "base": b, "pass": share(a) <= share(b)}
-            out["part3"] = {"share": share(a), "pass": share(a) <= 0.10,
-                            "ci": wilson(a["incorrect"] - a["source_fault"], a["items"] - a["source_fault"])}
+            k = lambda c: c["incorrect"] - c["source_fault"]  # noqa: E731
+            m = lambda c: c["items"] - c["source_fault"]  # noqa: E731
+            share = lambda c: k(c) / max(1, m(c))  # noqa: E731
+            out["part2"] = {"new": a, "base": b, "pass": share(a) <= share(b),
+                            "new_ci": wilson(k(a), m(a)), "base_ci": wilson(k(b), m(b)),
+                            "difference_ci": newcombe(k(a), m(a), k(b), m(b))}
+            out["part3"] = {"share": share(a), "pass": share(a) <= 0.10, "ci": wilson(k(a), m(a))}
     else:
         out["part2"] = out["part3"] = "grading open"
     return out
@@ -189,7 +221,8 @@ def report(db, cfg: dict) -> str:
                      f"status {run['status']}")
         for set_name, s in run_summary(db, run, samples).items():
             lines.append(f"- `{set_name}`: rows {s['rows']}; accepted B {count(s['accepted_b'], s['rows'])}; "
-                         f"C passing checks 2 to 5 {s['c_checks_2_to_5']}; B matches D {s['bd_match']}; "
+                         f"C passing checks 2 to 5 {count(s['c_checks_2_to_5'], s['rows'])}; "
+                         f"B matches D {count(s['bd_match'], s['rows'])}; "
                          f"gap rows {s['gap']}")
             lines.append(f"  - A against C: {dict(sorted((str(k), v) for k, v in s['grades'].items()))}")
             lines.append(f"  - settle: {dict(sorted((str(k), v) for k, v in s['settle'].items()))}")
@@ -203,7 +236,9 @@ def report(db, cfg: dict) -> str:
     pick = st.result(db, "forward_pick")
     if pick:
         lines += ["## Forward pick", "", f"`{json.dumps(pick['pick'], sort_keys=True)}`", ""]
-    for name, bar in (("GRADER-BAR-FORWARD", forward_bar(db, cfg)), ("GRADER-BAR-REVERSE", reverse_bar(db, cfg))):
+    for name, bar in (("GRADER-BAR-FORWARD, the picked forward epoch", forward_bar(db, cfg, "forward")),
+                      ("GRADER-BAR-FORWARD, the picked stage-two epoch", forward_bar(db, cfg, "stage_two")),
+                      ("GRADER-BAR-REVERSE, the picked stage-two epoch", reverse_bar(db, cfg))):
         if bar is not None:
             lines += [f"## {name}", "", "```", json.dumps(bar, indent=1, sort_keys=True, default=str), "```", ""]
     prog = st.progress(db)
@@ -213,10 +248,14 @@ def report(db, cfg: dict) -> str:
             if st.grading_closed(db, kind) and kind != "agree":
                 lines.append(f"- `{kind}` per arm: `{json.dumps(st.arm_counts(db, kind), sort_keys=True)}`")
         if "agree" in prog:
-            ag = st.agreement(db)
-            lines.append(f"- agreement (GRADER-AGREE): {ag['agree']}/{ag['n']} agree "
-                         f"({fmt_ci(wilson(ag['agree'], ag['n']))}); table `{json.dumps(ag['table'], sort_keys=True)}`; "
-                         f"unparsed {ag['unparsed']}")
+            setting = cfg["review"]["agree_minor_drift"]
+            sides = [setting] if setting in ("correct", "incorrect") else ["incorrect", "correct"]
+            for side in sides:
+                ag = st.agreement(db, minor_drift=side)
+                lines.append(f"- agreement (GRADER-AGREE), the agent's minor drift as {side}"
+                             f"{'' if setting == side else ' (pending the operator)'}: {ag['agree']}/{ag['n']} agree "
+                             f"({fmt_ci(wilson(ag['agree'], ag['n']))}); table `{json.dumps(ag['table'], sort_keys=True)}`; "
+                             f"unparsed {ag['unparsed']}")
         lines.append("")
     lines += ["## Limits (GRADER-BLINDSPOTS)", "",
               "- The grade comes from the same base model that translated.",

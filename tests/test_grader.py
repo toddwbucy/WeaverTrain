@@ -169,7 +169,7 @@ class Stub:
     """Answers /apply-template, /tokenize and /completion like llama-server, from a reply function."""
 
     def __init__(self, reply):
-        self.reply, self.calls, self.reuse = reply, [], 0
+        self.reply, self.calls, self.reuse, self.bos = reply, [], 0, 0
         stub = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -181,12 +181,13 @@ class Stub:
                 if self.path == "/apply-template":
                     out = {"prompt": json.dumps(body["messages"]) + END}
                 elif self.path == "/tokenize":
-                    out = {"tokens": list(range(len(body["content"]) // 4))}
+                    bos = stub.bos if body.get("add_special") else 0  # like llama-server: off by default
+                    out = {"tokens": list(range(len(body["content"]) // 4 + bos))}
                 else:
                     msgs = json.loads(body["prompt"][:-len(END)])
                     stub.calls.append({"messages": msgs, "body": body})
                     content, stop = stub.reply(msgs[0]["content"], msgs[1]["content"], body["n_predict"])
-                    n = len(body["prompt"]) // 4
+                    n = len(body["prompt"]) // 4 + stub.bos  # /completion adds the BOS
                     out = {"content": content, "stop_type": stop,
                            "timings": {"prompt_n": n - stub.reuse, "predicted_n": 5, "prompt_ms": 1.0,
                                        "predicted_ms": 1.0}}
@@ -270,6 +271,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(ste_check.Lexicon, "load", classmethod(lambda cls, *a: LEX))
     monkeypatch.setenv("WEAVER_TRAIN_GRADER_GPU_BUS", "00000000:01:00.0")
     monkeypatch.setenv("WEAVER_TRAIN_GGUF_CUDA_TOOLCHAIN", str(tmp_path))
+    monkeypatch.setenv("WEAVER_TRAIN_GRADER_ITEM_SECRET", "s" * 40)
 
     stub = Stub(default_reply)
     started = []
@@ -579,3 +581,223 @@ def test_smoke_runs_never_count(world):
         grader.pick_forward(db, cfg)
     with pytest.raises(grader_review.ReviewError, match="smoke run"):
         grader_review.review_out(db, cfg, "agree", world["tmp"] / "a.csv", [smoke])
+
+
+# ------------------------------------------------------------------ review round 1 (#56)
+def write_csv(path, rows):
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=grader_review.HEADER)
+        w.writeheader()
+        w.writerows(rows)
+
+
+def grade_all(db, cfg, kind, path, verdict="correct", reasons=""):
+    rows = list(csv.DictReader(open(path)))
+    for r in rows:
+        r["verdict"], r["reasons"] = verdict, reasons
+    write_csv(path, rows)
+    grader_review.review_in(db, cfg, path)
+
+
+def fail_c_for(marker):
+    def reply(system, user, budget):
+        if system.startswith("ENGLISH") and marker in inner(user):
+            return inner(user), "limit"
+        return default_reply(system, user, budget)
+    return reply
+
+
+def test_r1_a_failed_c_does_not_crash_the_report_or_the_pairs(world):
+    """Finding 1: a failed call has no check results; checks 2 to 5 count it as failed."""
+    db, cfg = world["db"], world["cfg"]
+    world["stub"].reply = fail_c_for("to 11.")  # r09, a reverse_pool row
+    forward_stage(world)
+    grader.pick_forward(db, cfg)
+    pool = run_all(world, adapter="new-epoch-1", sets=["reverse_pool"])
+    r09 = st.get(db, "bounce", bounce_id=f"{pool}/r09")
+    assert r09["finish"]["c"]["failed"] and "placeholders" not in r09["checks"]["c"]
+    assert not gc.checks_2_to_5(r09["checks"]["c"])
+    grader_report.report(db, cfg)
+    cfg["reverse"]["heldout_count"] = 1
+    rec = grader.reverse_pairs(db, cfg, pool)
+    assert {"row_id": "r09", "reasons": ["c_checks_2_to_5", "grade_skipped"]} in rec["left_out"]
+
+
+def test_r1_a_pass_refuses_changed_code_or_checker_inputs(world, monkeypatch):
+    """Finding 2: the run records the commit and the hashes; a pass with other inputs stops."""
+    db, cfg = world["db"], world["cfg"]
+    run_id = grader.new_run(db, cfg, adapter=None, sets=["heldout"], hops=0, reverse=False, cache=False)
+    code = st.get(db, "runs", run_id=run_id)["decode"]["code"]
+    assert set(grader.CODE_FILES) <= set(code["files"]) and "commit" in code
+    assert {"ste/technical-verbs.toml", "ste/fixed-mappings.toml", "scripts/ste_check.py"} <= set(code["files"])
+    real = grader.code_identity
+    monkeypatch.setattr(grader, "code_identity", lambda cfg: {**real(cfg), "files": {
+        **real(cfg)["files"], "ste/technical-nouns.toml": "0" * 64}})
+    with pytest.raises(grader.GraderError, match="technical-nouns"):
+        grader.step(db, cfg, run_id, rows=1, logdir=world["tmp"])
+
+
+def stage_two_handover(w, epochs=(1, 2)):
+    rows, lines = [], []
+    for e in epochs:
+        name = f"two-epoch-{e}"
+        path = w["tmp"] / f"{name}.gguf"
+        path.write_bytes(name.encode())
+        rows.append({"name": name, "gguf_sha256": hashlib.sha256(name.encode()).hexdigest(), "peft_tree": "q" * 64,
+                     "run_tree": "s" * 64, "epoch": e, "stage": "stage_two", "base_sha256": w["cfg"]["base"]["gguf_sha256"]})
+        lines.append(f'"{name}" = "{path}"\n')
+    adapters = w["tmp"] / "adapters-two.jsonl"
+    adapters.write_bytes(b"".join(json.dumps(r).encode() + b"\n" for r in rows))
+    h = w["tmp"] / "handover-two.toml"
+    h.write_text(f'[files]\nadapters = "{adapters}"\n[sha256]\nadapters = "{hashlib.sha256(adapters.read_bytes()).hexdigest()}"\n'
+                 "[adapter_files]\n" + "".join(lines))
+    return h
+
+
+def test_r1_a_later_handover_adds_stage_two_adapters(world):
+    """Finding 3: the adapters table is extended per handover; nothing else changes."""
+    db, cfg = world["db"], world["cfg"]
+    forward_stage(world)
+    pick = grader.pick_forward(db, cfg)
+    before = {t: st.content_sha256(db, t) for t in ("samples", "prompts", "runs", "bounce")}
+    rec = grader.add_handover(db, cfg, stage_two_handover(world))
+    assert rec["added"] == ["two-epoch-1", "two-epoch-2"] and rec["adapters_before"] != rec["adapters_after"]
+    assert st.verify_sealed(db)["adapters"] == rec["adapters_after"]
+    assert {t: st.content_sha256(db, t) for t in before} == before
+    assert st.result(db, "forward_pick") == pick
+    assert grader.new_run(db, cfg, adapter="two-epoch-1", sets=["heldout"], hops=0, reverse=False, cache=False)
+    with pytest.raises(grader.GraderError, match="adds no adapter"):
+        grader.add_handover(db, cfg, stage_two_handover(world))
+
+
+def stage_two(w) -> dict:
+    db, cfg = w["db"], w["cfg"]
+    runs = forward_stage(w)
+    grader.pick_forward(db, cfg)
+    pool = run_all(w, adapter="new-epoch-1", sets=["reverse_pool"])
+    cfg["reverse"]["heldout_count"] = 1
+    grader.reverse_pairs(db, cfg, pool)
+    grader.add_handover(db, cfg, stage_two_handover(w))
+    for name in ("two-epoch-1", "two-epoch-2"):
+        runs[name] = run_all(w, adapter=name)
+        rev = grader.new_run(db, cfg, adapter=name, sets=None, hops=0, reverse=True, cache=False)
+        while grader.step(db, cfg, rev, rows=None, logdir=w["tmp"]).get("status") != "completed":
+            pass
+        runs[name + "-rev"] = rev
+    for label in ("1", "2"):
+        rev = grader.new_run(db, cfg, adapter=None, sets=None, hops=0, reverse=True, cache=False, label=label)
+        while grader.step(db, cfg, rev, rows=None, logdir=w["tmp"]).get("status") != "completed":
+            pass
+        runs["base-rev-" + label] = rev
+    grader.pick_stage_two(db, cfg)
+    return runs
+
+
+def test_r1_the_forward_bar_judges_the_stage_two_pick_too(world):
+    """Finding 4: the forward bar applies to the picked stage-two epoch, read from forward_final."""
+    db, cfg = world["db"], world["cfg"]
+    runs = stage_two(world)
+    grade_path = world["tmp"] / "fwd.csv"
+    grader_review.review_out(db, cfg, "forward", grade_path, [runs["old"], runs["e1"]])
+    grade_all(db, cfg, "forward", grade_path)
+    final = world["tmp"] / "final.csv"
+    grader_review.review_out(db, cfg, "forward_final", final, [runs["two-epoch-1"]])
+    grade_all(db, cfg, "forward_final", final, "incorrect", "meaning lost")
+    bar = grader_report.forward_bar(db, cfg, "stage_two")
+    assert bar["judges"] == {"stage": "stage_two", "adapter": "two-epoch-1", "epoch": 1, "run": runs["two-epoch-1"]}
+    assert bar["part2"]["review_kind_new"] == "forward_final" and bar["part2"]["pass"] is False
+    assert grader_report.forward_bar(db, cfg, "forward")["judges"]["adapter"] == "new-epoch-1"
+    text = grader_report.report(db, cfg)
+    assert "the picked stage-two epoch" in text and "the picked forward epoch" in text
+
+
+def test_r1_item_ids_are_keyed_and_do_not_follow_run_order(world, monkeypatch):
+    """Finding 5: IDs come from a secret outside the repository and from the row, not the run order."""
+    db, cfg = world["db"], world["cfg"]
+    runs = forward_stage(world)
+    assert "item_seed" not in cfg["review"]
+    grader_review.review_out(db, cfg, "forward", world["tmp"] / "f.csv", [runs["e1"], runs["old"]])
+    secret = ("s" * 40).encode()
+    for it in st.rows(db, "review_items"):
+        key = st.get(db, "review_key", item_id=it["item_id"])
+        assert it["item_id"] == grader_review.item_id_for(secret, "forward", key["bounce_id"])
+    assert grader_review.item_id_for(b"t" * 40, "forward", "x") != grader_review.item_id_for(secret, "forward", "x")
+    monkeypatch.delenv("WEAVER_TRAIN_GRADER_ITEM_SECRET")
+    with pytest.raises(grader_review.ReviewError, match="ITEM_SECRET"):
+        grader_review.review_out(db, cfg, "agree", world["tmp"] / "a.csv", [runs["e1"]])
+
+
+def test_r1_a_batch_keeps_its_runs(world):
+    """Finding 6: a second review-out with other runs is refused, not silently answered."""
+    db, cfg = world["db"], world["cfg"]
+    a, b = run_all(world, adapter="new-epoch-1"), run_all(world, adapter="new-epoch-2")
+    grader_review.review_out(db, cfg, "agree", world["tmp"] / "a1.csv", [a])
+    with pytest.raises(grader_review.ReviewError, match="cannot take others"):
+        grader_review.review_out(db, cfg, "agree", world["tmp"] / "a2.csv", [b])
+    again = grader_review.review_out(db, cfg, "agree", world["tmp"] / "a3.csv", [])
+    assert again["items"] == len(list(csv.DictReader(open(world["tmp"] / "a1.csv"))))
+
+
+def test_r1_picks_and_bars_refuse_runs_that_differ(world):
+    """Finding 7: a pick or a bar never compares runs with another cache flag, flags, prompts or code."""
+    db, cfg = world["db"], world["cfg"]
+    run_all(world, adapter=None, label="1")
+    rid = grader.new_run(db, cfg, adapter="new-epoch-1", sets=["heldout", "training_sample"], hops=0,
+                         reverse=False, cache=True)
+    world["stub"].reuse = 0
+    while grader.step(db, cfg, rid, rows=None, logdir=world["tmp"]).get("status") != "completed":
+        pass
+    with pytest.raises(st.StateError, match=r"differ in \['cache', 'flags'\]"):
+        grader.pick_forward(db, cfg)
+    assert st.differences([st.get(db, "runs", run_id=rid)] * 2) == []
+
+
+def test_r1_the_clear_check_counts_the_bos_like_the_completion(world):
+    """Finding 8: /completion adds the BOS; /tokenize must count it, so a one-token reuse cannot pass."""
+    world["stub"].bos, world["stub"].reuse = 1, 1
+    with pytest.raises(gs.ServerError, match="GRADER-CLEAR"):
+        run_all(world, adapter="new-epoch-1")
+    world["stub"].reuse = 0
+    run_all(world, adapter="new-epoch-2")
+
+
+def test_r1_reverse_bar_and_c_counts_carry_intervals(world):
+    """Finding 9: GRADER-INTERVAL on the reverse bar and the C counts."""
+    db, cfg = world["db"], world["cfg"]
+    stage_two(world)
+    bar = grader_report.reverse_bar(db, cfg)
+    assert bar["judges"]["stage"] == "stage_two"
+    assert {"new_ci", "base_ci", "difference_ci"} <= set(bar["part1"])
+    text = grader_report.report(db, cfg)
+    assert re.search(r"C passing checks 2 to 5 \d+/\d+ \(\[", text)
+
+
+def test_r1_agreement_minor_drift_is_a_setting_shown_both_ways(world):
+    """Finding 10: the side of the agent's minor drift is the operator's call; both until he picks."""
+    db, cfg = world["db"], world["cfg"]
+    world["stub"].reply = lambda s, u, b: (("VERDICT: minor drift\nDRIFT: omission\nREASON: small.", "eos")
+                                           if s.startswith("GRADE") else default_reply(s, u, b))
+    run_id = run_all(world, adapter="new-epoch-1")
+    path = world["tmp"] / "agree.csv"
+    grader_review.review_out(db, cfg, "agree", path, [run_id])
+    grade_all(db, cfg, "agree", path, "correct")
+    n = st.agreement(db)["n"]
+    assert st.agreement(db, minor_drift="incorrect")["agree"] == 0
+    assert st.agreement(db, minor_drift="correct")["agree"] == n
+    text = grader_report.report(db, cfg)
+    assert "minor drift as incorrect (pending the operator)" in text and "minor drift as correct (pending" in text
+    cfg["review"]["agree_minor_drift"] = "correct"
+    text = grader_report.report(db, cfg)
+    assert "minor drift as correct:" in text and "as incorrect" not in text
+
+
+def test_r1_pick_forward_is_refused_once_pairs_are_sealed(world):
+    """Finding 11: the reverse pairs rest on the pick; the pick cannot change under them."""
+    db, cfg = world["db"], world["cfg"]
+    forward_stage(world)
+    grader.pick_forward(db, cfg)
+    pool = run_all(world, adapter="new-epoch-1", sets=["reverse_pool"])
+    cfg["reverse"]["heldout_count"] = 1
+    grader.reverse_pairs(db, cfg, pool)
+    with pytest.raises(grader.GraderError, match="sealed"):
+        grader.pick_forward(db, cfg)

@@ -129,7 +129,9 @@ def accepted(checks_b: dict | None) -> bool:
 
 
 def checks_2_to_5(checks: dict | None) -> bool:
-    return bool(checks) and all(checks[k]["ok"] for k in ("placeholders", "data", "not_empty", "no_wrapper"))
+    """A failed call has no check results: it fails checks 2 to 5."""
+    return bool(checks) and all((checks.get(k) or {}).get("ok") is True
+                                for k in ("placeholders", "data", "not_empty", "no_wrapper"))
 
 
 # ------------------------------------------------------------------ B against D (GRADER-GRADE)

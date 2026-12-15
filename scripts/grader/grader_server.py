@@ -162,7 +162,10 @@ class Server:
         prompt = self.post("/apply-template", {"messages": messages,
                                                "chat_template_kwargs": {"enable_thinking": False}})["prompt"]
         require(prompt.endswith(d["think_end"]), "GRADER-CALL: the render does not end with an empty think block")
-        n_prompt = len(self.post("/tokenize", {"content": prompt})["tokens"])
+        # /completion tokenizes with add_special and parse_special true (server-context.cpp at
+        # e21cdc11); /tokenize defaults add_special to false. Count with the completion's rule.
+        n_prompt = len(self.post("/tokenize", {"content": prompt, "add_special": True,
+                                               "parse_special": True})["tokens"])
         limit = self.cfg["server"]["context"]
         if n_prompt + budget > limit:
             return {"failed": True, "reason": "too_long", "n_prompt": n_prompt, "budget": budget}

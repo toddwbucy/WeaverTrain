@@ -4,6 +4,7 @@ One invocation is one turn. State is one SQLite file. Every model call goes to l
 
     grader.py init     --db STATE
     grader.py install  --db STATE --handover FILE         # HG-STATE: fill and seal the input tables
+    grader.py handover --db STATE --handover FILE         # GRADER-ADAPTER: add a later handover's adapters
     grader.py new-run  --db STATE (--adapter NAME | --base) [--sets a,b] [--hops 3] [--cache]
     grader.py new-run  --db STATE (--adapter NAME | --base) --reverse [--hops 2] [--cache]
     grader.py step     --db STATE --run RUN [--rows N]    # one pass, or N rows of it
@@ -26,7 +27,7 @@ import argparse
 import hashlib
 import json
 import os
-import random
+import subprocess
 import sys
 import time
 import tomllib
@@ -85,6 +86,35 @@ def env(name: str) -> str:
 
 def server_binary(cfg: dict) -> Path:
     return Path(env("WEAVER_TRAIN_GGUF_CUDA_TOOLCHAIN")) / cfg["server"]["build_dir"] / "bin" / "llama-server"
+
+
+# Finding 2: the checker's inputs and the program, pinned per run. Every pass recomputes them.
+CODE_FILES = ("scripts/ste_check.py", "scripts/grader/grader.py", "scripts/grader/grader_checks.py",
+              "scripts/grader/grader_server.py", "scripts/grader/grader_state.py",
+              "scripts/grader/grader_review.py", "scripts/grader/grader_report.py",
+              "scripts/grader/prompts/to_english.txt", "scripts/grader/prompts/grade.txt",
+              "ste/technical-verbs.toml", "ste/technical-nouns.toml", "ste/technical-names.toml",
+              "ste/fixed-mappings.toml", "config/grader.toml", "var/ste/approved-verbs.json")
+
+
+def code_identity(cfg: dict) -> dict:
+    """The commit and the sha256 of every file the program and the checker read."""
+    files = list(CODE_FILES) + [f"var/ste/prompt-{cfg['checks']['checker_bundle'][:12]}.json"]
+    hashes = {f: sha256_file(REPO / f) if (REPO / f).exists() else None for f in files}
+    git = lambda *a: subprocess.run(["git", "-C", str(REPO), *a], capture_output=True, text=True,  # noqa: E731
+                                    env={"PATH": "/usr/bin:/bin"}, timeout=60)
+    head = git("rev-parse", "HEAD")
+    dirty = git("status", "--porcelain", "--", *CODE_FILES)
+    return {"commit": head.stdout.strip() if head.returncode == 0 else None,
+            "dirty": bool(dirty.stdout.strip()) if dirty.returncode == 0 else None, "files": hashes}
+
+
+def require_same_code(cfg: dict, run: dict) -> dict:
+    now_code = code_identity(cfg)
+    want = run["decode"]["code"]["files"]
+    changed = sorted(f for f in set(want) | set(now_code["files"]) if want.get(f) != now_code["files"].get(f))
+    require(not changed, f"HG-RECORD: the run's code or checker inputs changed: {changed}")
+    return now_code
 
 
 def read_jsonl(path: Path) -> list[dict]:
@@ -148,6 +178,48 @@ def install(db, cfg: dict, handover_path: Path) -> dict:
     st.put_result(db, "handover", {"files": files, "adapter_files": adapter_files, "sha256": got,
                                    "checker_bundle": bundle["sha256"], "installed_at": now()})
     return sealed
+
+
+def add_handover(db, cfg: dict, handover_path: Path) -> dict:
+    """GRADER-ADAPTER: append a later handover's adapter rows (stage two) to an installed state.
+
+    Rows already installed must come back unchanged. Nothing else changes: the sealed pairs, the
+    picks and the verdicts stay. The adapters table is sealed again, and the record keeps the hash
+    before and after.
+    """
+    before = st.verify_sealed(db)
+    require("adapters" in before, "HG-STATE: install first")
+    h = tomllib.loads(Path(handover_path).read_text(encoding="utf-8"))
+    path = Path(h["files"]["adapters"])
+    got = sha256_file(path)
+    require(got == h["sha256"]["adapters"], f"HG-STATE: adapters sha256 {got} differs from the handover")
+    record = st.result(db, "handover")
+    files = dict(record["adapter_files"])
+    added, kept = [], []
+    db.execute("BEGIN")
+    for row in read_jsonl(path):
+        old = st.get(db, "adapters", name=row["name"])
+        if old is not None:
+            require(old == {c: row.get(c) for c, _ in st.TABLES["adapters"][1]},
+                    f"GRADER-ADAPTER: {row['name']} differs from its installed row")
+            require(h["adapter_files"].get(row["name"], files[row["name"]]) == files[row["name"]],
+                    f"GRADER-ADAPTER: {row['name']} names another file")
+            kept.append(row["name"])
+            continue
+        require(row["base_sha256"] == cfg["base"]["gguf_sha256"], f"GRADER-ADAPTER: {row['name']} applies to another base")
+        require(row["name"] in h.get("adapter_files", {}), f"HG-STATE: no file for adapter {row['name']}")
+        st.insert(db, "adapters", row)
+        files[row["name"]] = h["adapter_files"][row["name"]]
+        added.append(row["name"])
+    require(added, "HG-STATE: the handover adds no adapter")
+    st.put_result(db, "handover", {**record, "adapter_files": files})
+    sealed = st.seal(db, "adapters")
+    n = sum(1 for r in st.rows(db, "results") if r["name"].startswith("handover:"))
+    rec = {"file": str(path), "sha256": got, "added": added, "kept": kept, "adapters_before": before["adapters"],
+           "adapters_after": sealed["sha256"], "at": now()}
+    st.put_result(db, f"handover:{n + 1}", rec)
+    db.execute("COMMIT")
+    return rec
 
 
 def checker_bundle(cfg: dict) -> dict:
@@ -239,7 +311,7 @@ def new_run(db, cfg: dict, *, adapter: str | None, sets: list[str] | None, hops:
               "flags": s["flags"] + (s["cache_on_flags"] if cache else s["cache_off_flags"]),
               "context": s["context"], "seed": s["seed"], "cache": cache, "decode": cfg["decode"],
               "columns": columns, "reverse": reverse, "verified": verified,
-              "gpu_bus": env("WEAVER_TRAIN_GRADER_GPU_BUS"), "only": only}
+              "gpu_bus": env("WEAVER_TRAIN_GRADER_GPU_BUS"), "only": only, "code": code_identity(cfg)}
     prompts = {name: cfg["prompts"][name] for name in ("to_ste", "to_english", "grade")}
     st.insert(db, "runs", {"run_id": run_id, "adapter": adapter, "sets": sets, "hops": hops,
                            "prompts": prompts, "decode": decode, "started_at": now(), "ended_at": None,
@@ -328,13 +400,15 @@ def step(db, cfg: dict, run_id: str, *, rows: int | None, logdir: Path) -> dict:
     prompts = {r["name"]: r["text"] for r in st.rows(db, "prompts")}
     for name, digest in run["prompts"].items():
         require(sha256_text(prompts[name]) == digest, f"HG-PROMPTS: {name} changed")
+    code = require_same_code(cfg, run)
     log = logdir / f"{run_id}.server.log"
     t0 = time.time()
     if column == "grade":
         done = grade_pass(db, cfg, run, todo, prompts["grade"], log)
     else:
         done = translate_pass(db, cfg, run, column, todo, prompts[prompt_for(column)], log)
-    out = {"run_id": run_id, "pass": column, "rows": done, "seconds": round(time.time() - t0, 1)}
+    out = {"run_id": run_id, "pass": column, "rows": done, "seconds": round(time.time() - t0, 1),
+           "commit": code["commit"]}
     if next_pass(db, st.get(db, "runs", run_id=run_id)) is None:
         finish_run(db, st.get(db, "runs", run_id=run_id))
         out["status"] = "completed"
@@ -452,8 +526,11 @@ def forward_runs(db) -> list[dict]:
 def pick_forward(db, cfg: dict) -> dict:
     """GRADER-STAGE-FORWARD: the most accepted B on heldout among the new forward epochs; a tie goes
     to the earlier epoch."""
+    require(st.result(db, "sealed:reverse_pairs") is None,
+            "GRADER-STAGE-FORWARD: the reverse pairs are sealed on the current pick")
     held = heldout_rows(db)
     old = cfg["forward"]["old_adapter"]
+    st.require_comparable(forward_runs(db), "GRADER-STAGE-FORWARD")
     cands = []
     for run in forward_runs(db):
         a = run["adapter"] and st.get(db, "adapters", name=run["adapter"])
@@ -485,6 +562,7 @@ def pick_stage_two(db, cfg: dict) -> dict:
         key = "reverse_run" if run["decode"]["reverse"] else "forward_run"
         require(key not in c, f"GRADER-STAGE-TWO: {a['name']} has two {key}s")
         c[key] = run["run_id"]
+    st.require_comparable([r for r in runs if r["adapter"] in cands], "GRADER-STAGE-TWO")
     for c in cands.values():
         require("forward_run" in c and "reverse_run" in c, f"GRADER-STAGE-TWO: {c['adapter']} lacks a run")
         c["forward_accepted"] = accepted_count(db, c["forward_run"], held)
@@ -550,11 +628,11 @@ def main(argv=None) -> int:
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("init", "install", "new-run", "step", "run", "pick-forward", "pick-stage-two", "reverse-pairs",
+    for name in ("init", "install", "handover", "new-run", "step", "run", "pick-forward", "pick-stage-two", "reverse-pairs",
                  "review-out", "review-in", "report", "status"):
         p = sub.add_parser(name)
         p.add_argument("--db", required=True, type=Path)
-        if name == "install":
+        if name in ("install", "handover"):
             p.add_argument("--handover", required=True, type=Path)
         if name == "new-run":
             g = p.add_mutually_exclusive_group(required=True)
@@ -587,6 +665,8 @@ def main(argv=None) -> int:
         print(json.dumps({"db": str(a.db), "tables": list(st.TABLES)}))
     elif a.cmd == "install":
         print(json.dumps(install(db, cfg, a.handover), indent=1))
+    elif a.cmd == "handover":
+        print(json.dumps(add_handover(db, cfg, a.handover), indent=1))
     elif a.cmd == "new-run":
         print(new_run(db, cfg, adapter=None if a.base else a.adapter,
                       sets=[s for s in a.sets.split(",") if s], hops=a.hops, reverse=a.reverse,

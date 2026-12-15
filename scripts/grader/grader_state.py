@@ -279,12 +279,14 @@ def gaps(db, run_id: str | None = None) -> list[dict]:
             for r in rows(db, "bounce", where, args)]
 
 
-def agreement(db, kind: str = "agree") -> dict:
+def agreement(db, kind: str = "agree", minor_drift: str = "incorrect") -> dict:
     """GRADER-AGREE: agent grade against the person's verdict, as a 2x2 table and the share that agree.
 
-    The agent's "faithful" counts as Correct. Its other verdicts count as Incorrect: the person
-    marks minor drift as Incorrect with the reason "minor drift". An unparsed grade is counted apart.
+    The agent's "faithful" counts as Correct; "meaning changed" and "data altered" as Incorrect.
+    MINOR_DRIFT says on which side the agent's "minor drift" falls: the operator's call, so the
+    report gives both until he picks. An unparsed grade is counted apart.
     """
+    require(minor_drift in ("correct", "incorrect"), "GRADER-AGREE: minor drift counts as correct or incorrect")
     latest = latest_verdicts(db)
     table = {"agent_correct": {"correct": 0, "incorrect": 0},
              "agent_incorrect": {"correct": 0, "incorrect": 0}}
@@ -295,15 +297,16 @@ def agreement(db, kind: str = "agree") -> dict:
         if v is None:
             continue
         grade = (item["agent_grade"] or {}).get("verdict")
-        if grade in (None, "unparsed"):
+        if grade in (None, "unparsed", "skipped"):
             unparsed += 1
             continue
-        side = "agent_correct" if grade == "faithful" else "agent_incorrect"
+        correct = grade == "faithful" or (grade == "minor drift" and minor_drift == "correct")
+        side = "agent_correct" if correct else "agent_incorrect"
         table[side][v["verdict"]] += 1
         by_verdict.setdefault(grade, {"correct": 0, "incorrect": 0})[v["verdict"]] += 1
     n = sum(sum(x.values()) for x in table.values())
     agree = table["agent_correct"]["correct"] + table["agent_incorrect"]["incorrect"]
-    return {"table": table, "by_agent_verdict": by_verdict, "n": n, "agree": agree,
+    return {"minor_drift": minor_drift, "table": table, "by_agent_verdict": by_verdict, "n": n, "agree": agree,
             "share": (agree / n) if n else None, "unparsed": unparsed}
 
 
@@ -325,3 +328,30 @@ def balanced_sample(items: list[tuple], n: int, seed) -> set:
                 picked.append(strata[key].pop(0))
     require(len(picked) == n, f"HG-STATE: too few items: {len(picked)} of {n}")
     return set(picked)
+
+
+# Finding 7: runs that a pick, a bar or a review batch compares must share these.
+COMPARED = ("engine", "base_sha256", "server_version", "flags", "context", "seed", "cache", "decode")
+
+
+def differences(runs: list[dict]) -> list[str]:
+    """The settings in which RUNS differ: the decode settings, the prompts and the code."""
+    if len(runs) < 2:
+        return []
+    key = lambda r: ({k: r["decode"].get(k) for k in COMPARED}, r["prompts"],  # noqa: E731
+                     (r["decode"].get("code") or {}).get("files"))
+    first = key(runs[0])
+    out = set()
+    for r in runs[1:]:
+        k = key(r)
+        out |= {name for name in COMPARED if k[0][name] != first[0][name]}
+        if k[1] != first[1]:
+            out.add("prompts")
+        if k[2] != first[2]:
+            out.add("code")
+    return sorted(out)
+
+
+def require_comparable(runs: list[dict], clause: str) -> None:
+    diff = differences(runs)
+    require(not diff, f"{clause}: the runs compared differ in {diff}")

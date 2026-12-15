@@ -8,7 +8,9 @@ The files hold sample text: they stay on the machine and never enter the reposit
 from __future__ import annotations
 
 import csv
-import random
+import hashlib
+import hmac
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -44,6 +46,7 @@ def select(db, cfg: dict, kind: str, run_ids: list[str]) -> list[tuple[dict, dic
     require(runs and all(r is not None and r["status"] == "completed" for r in runs),
             "HG-REVIEW: every run must exist and be completed")
     require(not any(r["decode"].get("only") for r in runs), "HG-REVIEW: a smoke run is never reviewed")
+    st.require_comparable(runs, "HG-REVIEW")
     out = []
     if kind in ("forward", "forward_final"):
         held = held_ids(db)
@@ -75,10 +78,18 @@ def select(db, cfg: dict, kind: str, run_ids: list[str]) -> list[tuple[dict, dic
 
 
 def review_out(db, cfg: dict, kind: str, path: Path, run_ids: list[str]) -> dict:
+    """Write a batch. The first call names its runs; a later call re-writes the same batch and
+    refuses other runs."""
     outside_repo(path)
     st.verify_sealed(db)
-    if not db.execute("SELECT COUNT(*) FROM review_items WHERE kind = ?", (kind,)).fetchone()[0]:
+    rec = st.result(db, f"review:{kind}")
+    if rec is None:
+        require(run_ids, "HG-REVIEW: name the runs of a new batch")
         create(db, cfg, kind, run_ids)
+        st.put_result(db, f"review:{kind}", {"runs": sorted(run_ids), "at": st_now()})
+    else:
+        require(not run_ids or sorted(run_ids) == rec["runs"],
+                f"HG-REVIEW: the {kind} batch holds runs {rec['runs']}; it cannot take others")
     latest = st.latest_verdicts(db)
     items = st.rows(db, "review_items", "kind = ?", (kind,))
     with open(path, "x", newline="", encoding="utf-8") as f:
@@ -95,19 +106,34 @@ def review_out(db, cfg: dict, kind: str, path: Path, run_ids: list[str]) -> dict
     return {"kind": kind, "items": len(items), "csv": str(path), "progress": st.progress(db).get(kind)}
 
 
+def st_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def item_secret() -> bytes:
+    """Finding 5: the key of the opaque IDs lives in the machine's .env, never in the repository."""
+    secret = os.environ.get("WEAVER_TRAIN_GRADER_ITEM_SECRET", "")
+    require(len(secret) >= 32, "GRADER-BLIND: WEAVER_TRAIN_GRADER_ITEM_SECRET is not set (32 characters or more)")
+    return secret.encode("utf-8")
+
+
+def item_id_for(secret: bytes, kind: str, bounce_id: str) -> str:
+    """An opaque ID keyed by the secret: it does not depend on the order of the runs, and without the
+    secret it does not name the arm."""
+    return "i" + hmac.new(secret, f"{kind}\0{bounce_id}".encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+
+
 def create(db, cfg: dict, kind: str, run_ids: list[str]) -> None:
     picked = select(db, cfg, kind, run_ids)
     require(picked, f"HG-REVIEW: no items for {kind}")
-    rng = random.Random(f"{cfg['review']['item_seed']}:{kind}")
+    secret = item_secret()
     used = {r["item_id"] for r in st.rows(db, "review_items")}
     target = "b" if kind in ("forward", "forward_final") else "c"
     db.execute("BEGIN")
     for r, run, texts in picked:
-        while True:
-            item_id = "i" + format(rng.getrandbits(48), "012x")
-            if item_id not in used:
-                used.add(item_id)
-                break
+        item_id = item_id_for(secret, kind, r["bounce_id"])
+        require(item_id not in used, f"GRADER-BLIND: item ID {item_id} drawn twice")
+        used.add(item_id)
         adapter = run["adapter"] and st.get(db, "adapters", name=run["adapter"])
         checks = (r["checks"] or {}).get(target) or {}
         st.insert(db, "review_items", {
