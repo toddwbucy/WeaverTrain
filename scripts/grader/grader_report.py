@@ -53,6 +53,19 @@ def run_rows(db, run_id: str) -> list[dict]:
     return st.rows(db, "bounce", "run_id = ?", (run_id,))
 
 
+def calls_of(finish: dict | None):
+    """Each call record of a row: B, C, D and hops directly, the grade under its "call"."""
+    for col, f in (finish or {}).items():
+        call = f.get("call") if col == "grade" and isinstance(f, dict) else f
+        if isinstance(call, dict):
+            yield col, call
+
+
+def reply_parse_faults(db, run: dict) -> int:
+    """GRADER-REPLY-FAULT: calls whose reply was recovered from the server's 500."""
+    return sum(1 for r in run_rows(db, run["run_id"]) for _, c in calls_of(r["finish"]) if c.get("reply_parse_fault"))
+
+
 def run_summary(db, run: dict, samples: dict) -> dict:
     rows = run_rows(db, run["run_id"])
     by_set: dict = {}
@@ -60,7 +73,7 @@ def run_summary(db, run: dict, samples: dict) -> dict:
         first = samples[r["row_id"]]["set"].split(",")[0] if r["row_id"] in samples else "reverse_heldout"
         s = by_set.setdefault(first, {"rows": 0, "accepted_b": 0, "c_checks_2_to_5": 0, "grades": Counter(),
                                       "bd_match": 0, "settle": Counter(), "gap": 0, "failed": Counter(),
-                                      "ste_rules": Counter()})
+                                      "ste_rules": Counter(), "reply_parse_faults": Counter()})
         s["rows"] += 1
         s["accepted_b"] += gc.accepted((r["checks"] or {}).get("b"))
         s["c_checks_2_to_5"] += gc.checks_2_to_5((r["checks"] or {}).get("c"))
@@ -71,6 +84,9 @@ def run_summary(db, run: dict, samples: dict) -> dict:
         for col, f in (r["finish"] or {}).items():
             if isinstance(f, dict) and f.get("failed"):
                 s["failed"][f"{col}:{f.get('reason')}"] += 1
+        for col, call in calls_of(r["finish"]):
+            if call.get("reply_parse_fault"):
+                s["reply_parse_faults"][col] += 1
         for rule in (((r["checks"] or {}).get("b") or {}).get("ste") or {}).get("hard", {}):
             s["ste_rules"][rule] += 1
     return by_set
@@ -230,9 +246,21 @@ def report(db, cfg: dict) -> str:
                 lines.append(f"  - checker defects on B by rule: {dict(sorted(s['ste_rules'].items()))}")
             if s["failed"]:
                 lines.append(f"  - failed calls: {dict(sorted(s['failed'].items()))}")
+            if s["reply_parse_faults"]:
+                lines.append(f"  - replies recovered from a server parse fault (GRADER-REPLY-FAULT): "
+                             f"{dict(sorted(s['reply_parse_faults'].items()))}")
+        lines.append(f"- replies recovered from a server parse fault: {reply_parse_faults(db, run)}")
+        if run["status"] == "abandoned":
+            rec = st.result(db, f"abandoned:{run['run_id']}") or {}
+            lines.append(f"- abandoned at {rec.get('at')}: {rec.get('reason')}")
         if not run["decode"]["reverse"]:
             lines.append(f"- diagnostic (B not accepted): `{json.dumps(diagnostic(db, run, samples), sort_keys=True)}`")
         lines.append("")
+    arms: Counter = Counter()
+    for run in st.rows(db, "runs"):
+        arms[run["adapter"] or "base"] += reply_parse_faults(db, run)
+    lines += ["## Replies recovered from a server parse fault, per arm (GRADER-REPLY-FAULT)", "",
+              f"`{json.dumps(dict(sorted(arms.items())))}`", ""]
     pick = st.result(db, "forward_pick")
     if pick:
         lines += ["## Forward pick", "", f"`{json.dumps(pick['pick'], sort_keys=True)}`", ""]

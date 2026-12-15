@@ -170,6 +170,11 @@ class Stub:
 
     def __init__(self, reply):
         self.reply, self.calls, self.reuse, self.bos = reply, [], 0, 0
+        # GRADER-REPLY-FAULT: a reply of stop type "fault" answers like llama-server at e21cdc11 when the
+        # output is malformed UTF-8: HTTP 500 with the text, and the call's lines in the server log.
+        self.build, self.log = "b8783-e21cdc11a", None
+        self.fault = {"prefix": "Failed to parse input at pos ", "pos": 0, "eval_extra": 0, "truncated": 0,
+                      "log": True, "eos": True}
         stub = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -188,6 +193,25 @@ class Stub:
                     stub.calls.append({"messages": msgs, "body": body})
                     content, stop = stub.reply(msgs[0]["content"], msgs[1]["content"], body["n_predict"])
                     n = len(body["prompt"]) // 4 + stub.bos  # /completion adds the BOS
+                    if stop == "fault":
+                        f = stub.fault
+                        m = len(content) // 4 + 1 + f["eval_extra"]  # the text's tokens and the EOS
+                        if not f["eos"]:
+                            m = body["n_predict"]
+                        if f["log"]:
+                            with open(stub.log, "a") as log:
+                                log.write(f"prompt eval time =       1.00 ms / {n:6d} tokens\n"
+                                          f"       eval time =       1.00 ms / {m:6d} tokens\n"
+                                          f"slot      release: id  0 | task 1 | stop processing: "
+                                          f"n_tokens = {n + m - 1}, truncated = {f['truncated']}\n")
+                        data = json.dumps({"error": {"code": 500, "type": "server_error", "message":
+                                           f"{f['prefix']}{f['pos']}: {content}"}}).encode()
+                        self.send_response(500)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
                     out = {"content": content, "stop_type": stop,
                            "timings": {"prompt_n": n - stub.reuse, "predicted_n": 5, "prompt_ms": 1.0,
                                        "predicted_ms": 1.0}}
@@ -278,6 +302,10 @@ def world(tmp_path, monkeypatch):
 
     def start(self):
         self.port = stub.port
+        self.build_info = stub.build
+        stub.log = self.log_path
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.log_path.touch()
         started.append({"lora": self.lora, "cache": self.cache, "command": self.command(1)})
         return {"ready_seconds": 0.0, "cuda_index": 0, "device_line": "stub", "build_line": "stub"}
 
@@ -817,3 +845,82 @@ def test_minor_drift_counts_as_correct_by_the_operators_ruling(world):
     grade_all(db, world["cfg"], "agree", path, "correct")
     text = grader_report.report(db, cfg)
     assert "minor drift as correct:" in text and "pending" not in text and "as incorrect" not in text
+
+
+# ------------------------------------------------------------------ GRADER-REPLY-FAULT (t004)
+BROKEN = "Perfect! \ufffd89 done."
+
+
+def fault_on(marker, text=BROKEN):
+    """B for the row whose A text is MARKER comes back as a server reply-parse fault."""
+    def reply(system, user, budget):
+        if system.startswith("STE") and inner(user) == marker:
+            return text, "fault"
+        return default_reply(system, user, budget)
+    return reply
+
+
+def first_heldout(w) -> dict:
+    return next(r for r in w["samples"] if "heldout" in r["set"].split(","))
+
+
+def test_reply_parse_fault_is_recovered_and_counted(world):
+    """The model's malformed reply is judged as written, U+FFFD included, and counted per run and arm."""
+    db, cfg = world["db"], world["cfg"]
+    row = first_heldout(world)
+    world["stub"].reply = fault_on(row["a_text"])
+    run_id = run_all(world, adapter="new-epoch-1")
+    b = st.get(db, "bounce", bounce_id=f"{run_id}/{row['row_id']}")
+    assert b["b"] == BROKEN and b["finish"]["b"]["reply_parse_fault"] is True
+    assert b["finish"]["b"]["failed"] is False and b["finish"]["b"]["stop_type"] == "eos"
+    assert b["finish"]["b"]["prompt_n"] == b["finish"]["b"]["n_prompt"]
+    assert "ste" in b["checks"]["b"]  # judged by the checks, not set aside
+    run = st.get(db, "runs", run_id=run_id)
+    assert grader_report.reply_parse_faults(db, run) == 1
+    text = grader_report.report(db, cfg)
+    assert "replies recovered from a server parse fault: 1" in text
+    assert '{"new-epoch-1": 1}' in text
+
+
+@pytest.mark.parametrize("change, match", [
+    ({"prefix": "Something else at pos "}, "HTTP 500 from /completion"),
+    ({"pos": 7}, "position 0"),
+    ({"log": False}, "timing or release lines"),
+    ({"truncated": 1}, "truncated"),
+    ({"eval_extra": 3}, "recovered text is"),
+    ({"eos": False}, "budget"),
+])
+def test_reply_parse_fault_stops_when_it_does_not_hold(world, change, match):
+    """Anything but the known fault, or a log that does not agree with the text, stops the run."""
+    world["stub"].fault.update(change)
+    world["stub"].reply = fault_on(first_heldout(world)["a_text"])
+    with pytest.raises(gs.ServerError, match=match):
+        run_all(world, adapter="new-epoch-1")
+
+
+def test_reply_parse_fault_is_recovered_only_on_the_known_build(world):
+    world["stub"].build = "b9999-0000000"
+    world["stub"].reply = fault_on(first_heldout(world)["a_text"])
+    with pytest.raises(gs.ServerError, match="recovered only on b8783-e21cdc11a"):
+        run_all(world, adapter="new-epoch-1")
+
+
+def test_reply_parse_fault_without_malformed_bytes_stops(world):
+    world["stub"].reply = fault_on(first_heldout(world)["a_text"], text="Perfect! done.")
+    with pytest.raises(gs.ServerError, match="no malformed bytes"):
+        run_all(world, adapter="new-epoch-1")
+
+
+def test_an_abandoned_run_is_never_resumed_or_picked(world):
+    """Run 001 of the forward stage ran under the old code: it is marked abandoned with the reason."""
+    db, cfg = world["db"], world["cfg"]
+    run_id = grader.new_run(db, cfg, adapter=None, sets=["heldout"], hops=0, reverse=False, cache=False)
+    grader.step(db, cfg, run_id, rows=1, logdir=world["tmp"])
+    rec = grader.abandon(db, run_id, "made under the old code; stopped on the t004 reply-parse fault")
+    run = st.get(db, "runs", run_id=run_id)
+    assert run["status"] == "abandoned" and st.result(db, f"abandoned:{run_id}") == rec
+    with pytest.raises(grader.GraderError, match="abandoned"):
+        grader.step(db, cfg, run_id, rows=1, logdir=world["tmp"])
+    with pytest.raises(grader.GraderError, match="abandoned"):
+        grader.abandon(db, run_id, "again")
+    assert "- abandoned at " in grader_report.report(db, cfg)
