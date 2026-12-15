@@ -3,6 +3,24 @@
 Operator rulings that set this project's direction, newest first. Each entry gives the
 date, the decision and its reasoning as stated.
 
+## 2026-12-15: the grader is built twice over one program (s96)
+
+The operator approved a headless build of the grader:
+- WeaverTrain builds the grader of the Spec now, as one program, and runs it headless on one A6000.
+- Later the loop agent runs the same program on the suite's engine.
+  Its results must land within the noise of WeaverTrain's, so WeaverTrain's results are the reference.
+- This replaces the 2026-12-14 ruling that WeaverTrain does not build the score runner.
+
+The operator's rules for the run:
+- One request per forward pass, with no batching of any kind.
+- Temperature 0 and a fixed seed for every call.
+- One model server per arm (each adapter, and the base alone), with one slot.
+  The prompt cache is a flag, off by default. The operator chooses before the full run.
+- One A6000 only. The other card stays free for other work.
+- The hand checks use a plain file: the program writes the items, the operator marks each one, and the program reads the file back.
+
+[`docs/grader-headless-brief.md`](grader-headless-brief.md) gives the clauses.
+
 ## 2026-12-14: the grader agent is the first loop agent (s81)
 
 The operator ruled on the s81 plan:
