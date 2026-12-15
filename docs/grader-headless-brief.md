@@ -29,6 +29,7 @@ This brief adds only what the Spec leaves to the platform: the model server, the
 - The state file stays on the machine that runs the program. It is never committed.
 - `install` fills the input tables from a local handover file and records the sha256 of each table's content in `results`.
   Every later turn checks those hashes first, and stops if one differs.
+- `abandon` marks an unfinished run abandoned, with the reason. It is never resumed, picked or reviewed, and the report shows it.
 - `handover` appends a later handover's adapter rows (stage two) to an installed state.
   Rows already installed must come back unchanged. The adapters table is sealed again, and the record keeps the hash before and after.
 - A segment in two sets keeps one row (GRADER-SAMPLES). Its `set` column holds the set names joined by commas, in the order `heldout`, `training_sample`, `reverse_pool`, `existing`, `conversations`.
@@ -60,6 +61,20 @@ This build is not the SPU's build: CCCL 3.5.0 is outside the SPU's window. Every
 - **Thinking off:** the rendered prompt must end with an empty think block.
 - The program verifies the base GGUF and each adapter GGUF by sha256 before the first use in a run.
   Before each later server start, it checks that the file's size and modification time have not changed.
+- **A reply-parse fault is recovered, nothing else (GRADER-REPLY-FAULT).**
+  At this build the server runs a chat parse over every final completion reply.
+  On malformed UTF-8 in the model's own output, that parse fails at position 0 and the server answers HTTP 500.
+  The message carries the whole generated text, with the malformed bytes as U+FFFD.
+  - Seen on the forward stage's first run: on t004 the base wrote the first three bytes of an emoji, then the text "89" where the byte 0x89 belonged.
+  - The program recovers the text only from an HTTP 500 whose message begins "Failed to parse input at pos 0: ", only on build `b8783-e21cdc11a`, and only when the text holds a U+FFFD.
+  - This call's lines in the server log must agree: one prompt count, one generated count and one release line;
+    `truncated = 0`; the release's token count equals the prompt plus the generated tokens less one;
+    and the generated count below the budget, which with no stop strings means the call ended on the EOS.
+  - The recovered text, re-tokenized, must be within one token per U+FFFD of the generated count less the EOS.
+    An exact count cannot hold, because U+FFFD tokenizes apart from the bytes the model wrote.
+  - Anything else stops the run. The full-prefill check still applies.
+  - The call is marked `reply_parse_fault`, and the report counts such calls per run and per arm.
+    The checks judge the recovered text as it is: a model that broke an emoji is judged on what it wrote.
 
 **HG-PROMPTS.** The `to_english` and `grade` prompts are plain English, with no ASD-STE100 text.
 They are committed in `scripts/grader/prompts/` and pinned by sha256 in `config/grader.toml`.
