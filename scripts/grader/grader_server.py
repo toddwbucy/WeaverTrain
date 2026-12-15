@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import time
@@ -64,6 +65,19 @@ def file_stamp(path: Path) -> dict:
     return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
 
 
+# GRADER-REPLY-FAULT: at b8783-e21cdc11a, llama-server runs a chat parse over every final completion
+# reply (server-queue.cpp:393-397, server-task.h:381-383). The default content parser fails at
+# position 0 on malformed UTF-8 (peg-parser.cpp:792-795), so a model whose own tokens write a broken
+# byte sequence gets HTTP 500 instead of its reply. The message carries the whole generated text, the
+# malformed bytes as U+FFFD. Only this message, only on this build, is recovered; anything else stops.
+PARSE_FAULT = "Failed to parse input at pos "
+PARSE_FAULT_BUILD = "b8783-e21cdc11a"
+LOG_SECONDS = 15
+RE_PROMPT = re.compile(r"^prompt eval time = +[0-9.]+ ms / +(\d+) tokens", re.M)
+RE_EVAL = re.compile(r"^ +eval time = +[0-9.]+ ms / +(\d+) tokens", re.M)
+RE_RELEASE = re.compile(r"stop processing: n_tokens = (\d+), truncated = (\d+)")
+
+
 class Server:
     """One llama-server process for one arm."""
 
@@ -110,6 +124,7 @@ class Server:
                 raise ServerError("HG-SERVER: llama-server not ready in time")
             time.sleep(1)
         facts = self.log_facts()
+        self.build_info = facts["build_info"]
         return {"ready_seconds": round(time.time() - t0, 2), "cuda_index": index, **facts}
 
     def log_facts(self) -> dict:
@@ -149,6 +164,53 @@ class Server:
         self.stop()
 
     # -------------------------------------------------------------- calls
+    def call_log(self, log_at: int) -> str:
+        """This call's part of the server log, once its timing and release lines are written."""
+        deadline = time.time() + LOG_SECONDS
+        while True:
+            with open(self.log_path, "rb") as f:
+                f.seek(log_at)
+                text = f.read().decode("utf-8", errors="replace")
+            if RE_RELEASE.search(text) or time.time() > deadline:
+                return text
+            time.sleep(0.2)
+
+    def reply_parse_fault(self, err: urllib.error.HTTPError, log_at: int, n_prompt: int, budget: int) -> dict:
+        """GRADER-REPLY-FAULT: recover the model's reply from the server's 500, or stop."""
+        raw = err.read()
+        try:
+            message = json.loads(raw)["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            raise ServerError(f"HG-SERVER: HTTP {err.code} from /completion") from err
+        require(err.code == 500 and message.startswith(PARSE_FAULT),
+                f"HG-SERVER: HTTP {err.code} from /completion: {message[:120]}")
+        require(getattr(self, "build_info", None) == PARSE_FAULT_BUILD,
+                f"GRADER-REPLY-FAULT: a reply-parse fault on build {getattr(self, 'build_info', None)}, "
+                f"recovered only on {PARSE_FAULT_BUILD}")
+        pos, sep, text = message[len(PARSE_FAULT):].partition(": ")
+        require(pos == "0" and sep, "GRADER-REPLY-FAULT: the parse did not fail at position 0; the text is partial")
+        require("\ufffd" in text, "GRADER-REPLY-FAULT: the recovered text has no malformed bytes")
+        log = self.call_log(log_at)
+        prompts, evals, releases = RE_PROMPT.findall(log), RE_EVAL.findall(log), RE_RELEASE.findall(log)
+        require(len(prompts) == len(evals) == len(releases) == 1,
+                "GRADER-REPLY-FAULT: the server log lacks this call's timing or release lines")
+        prompt_n, predicted_n = int(prompts[0]), int(evals[0])
+        n_tokens, truncated = (int(x) for x in releases[0])
+        require(truncated == 0, "GRADER-REPLY-FAULT: the log shows the call truncated")
+        require(n_tokens == prompt_n + predicted_n - 1,
+                "GRADER-REPLY-FAULT: the log's token counts do not belong to one call")
+        # No stop strings are set: below the budget, the last generated token is the EOS.
+        require(predicted_n < budget, "GRADER-REPLY-FAULT: the call reached its budget; no EOS")
+        # Each malformed run comes back as one U+FFFD, which re-tokenizes apart from the bytes the model
+        # wrote: allow one token of difference per U+FFFD against the generated text (the EOS excluded).
+        retok = len(self.post("/tokenize", {"content": text, "add_special": False,
+                                            "parse_special": False})["tokens"])
+        require(abs(retok - (predicted_n - 1)) <= text.count("\ufffd"),
+                f"GRADER-REPLY-FAULT: the recovered text is {retok} tokens; the log generated {predicted_n - 1}")
+        return {"content": text, "timings": {"prompt_n": prompt_n, "predicted_n": predicted_n},
+                "stop_type": "eos", "truncated": False, "reply_parse_fault": True, "retokenized_n": retok}
+
+
     def post(self, path: str, body: dict) -> dict:
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=json.dumps(body).encode(),
                                      headers={"Content-Type": "application/json"})
@@ -170,10 +232,14 @@ class Server:
         if n_prompt + budget > limit:
             return {"failed": True, "reason": "too_long", "n_prompt": n_prompt, "budget": budget}
         t0 = time.time()
-        r = self.post("/completion", {"prompt": prompt, "n_predict": budget, "temperature": d["temperature"],
-                                      "top_k": d["top_k"], "samplers": d["samplers"],
-                                      "seed": self.cfg["server"]["seed"], "cache_prompt": self.cache,
-                                      "n_probs": 0, "stream": False})
+        log_at = self.log_path.stat().st_size if self.log_path.exists() else 0
+        try:
+            r = self.post("/completion", {"prompt": prompt, "n_predict": budget, "temperature": d["temperature"],
+                                          "top_k": d["top_k"], "samplers": d["samplers"],
+                                          "seed": self.cfg["server"]["seed"], "cache_prompt": self.cache,
+                                          "n_probs": 0, "stream": False})
+        except urllib.error.HTTPError as e:
+            r = self.reply_parse_fault(e, log_at, n_prompt, budget)
         wall = time.time() - t0
         tm = r.get("timings") or {}
         content = r.get("content")
@@ -182,6 +248,9 @@ class Server:
                "predicted_ms": tm.get("predicted_ms"), "wall_seconds": round(wall, 3),
                "stop_type": r.get("stop_type"), "truncated": r.get("truncated"),
                "raw_chars": len(content) if isinstance(content, str) else None}
+        if r.get("reply_parse_fault"):
+            rec["reply_parse_fault"] = True
+            rec["retokenized_n"] = r["retokenized_n"]
         if not self.cache:
             require(tm.get("prompt_n") == n_prompt,
                     f"GRADER-CLEAR: the server reused {n_prompt - (tm.get('prompt_n') or 0)} cached tokens")

@@ -16,6 +16,7 @@ One invocation is one turn. State is one SQLite file. Every model call goes to l
     grader.py review-in  --db STATE --csv FILE            # GRADER-VERDICT
     grader.py report  --db STATE [--out FILE]             # GRADER-REPORT
     grader.py status  --db STATE
+    grader.py abandon --db STATE --run ID --reason TEXT    # an unfinished run, never resumed
 
 Run it with the system python3 -I. It imports nothing outside the standard library except
 scripts/ste_check.py (HG-PROGRAM).
@@ -384,6 +385,21 @@ def start_server(db, cfg: dict, run: dict, arm: str | None, log: Path) -> gs.Ser
                      run["decode"]["cache"])
 
 
+def abandon(db, run_id: str, reason: str) -> dict:
+    """Mark an unfinished run abandoned, with the reason. It is never resumed, picked or reviewed."""
+    st.verify_sealed(db)
+    run = st.get(db, "runs", run_id=run_id)
+    require(run is not None, f"HG-STATE: no run {run_id}")
+    require(run["status"] in ("open", "running"), f"HG-STATE: run {run_id} is {run['status']}")
+    require(reason.strip(), "HG-STATE: give the reason")
+    rec = {"run_id": run_id, "reason": reason.strip(), "status_before": run["status"], "at": now()}
+    db.execute("BEGIN")
+    st.update(db, "runs", {"run_id": run_id}, {"status": "abandoned", "ended_at": rec["at"]})
+    st.put_result(db, f"abandoned:{run_id}", rec)
+    db.execute("COMMIT")
+    return rec
+
+
 def step(db, cfg: dict, run_id: str, *, rows: int | None, logdir: Path) -> dict:
     """One turn: the next pass of the run (or ROWS rows of it), on a fresh server."""
     st.verify_sealed(db)
@@ -629,7 +645,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("init", "install", "handover", "new-run", "step", "run", "pick-forward", "pick-stage-two", "reverse-pairs",
-                 "review-out", "review-in", "report", "status"):
+                 "review-out", "review-in", "report", "status", "abandon"):
         p = sub.add_parser(name)
         p.add_argument("--db", required=True, type=Path)
         if name in ("install", "handover"):
@@ -650,6 +666,9 @@ def main(argv=None) -> int:
             p.add_argument("--logdir", type=Path)
         if name == "reverse-pairs":
             p.add_argument("--run", required=True)
+        if name == "abandon":
+            p.add_argument("--run", required=True)
+            p.add_argument("--reason", required=True)
         if name == "review-out":
             p.add_argument("--kind", required=True, choices=grader_review.KINDS)
             p.add_argument("--csv", required=True, type=Path)
@@ -697,6 +716,8 @@ def main(argv=None) -> int:
         if a.out:
             a.out.write_text(text, encoding="utf-8")
         print(text)
+    elif a.cmd == "abandon":
+        print(json.dumps(abandon(db, a.run, a.reason), indent=1))
     elif a.cmd == "status":
         print(json.dumps(grader_report.status(db), indent=1))
     return 0
