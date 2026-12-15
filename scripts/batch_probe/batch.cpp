@@ -325,7 +325,8 @@ void take_row(Stream & s, int rep, int pos, const float * row, int n_vocab) {
         if (nan) s.nan_rows++;
         s.max_abs = std::max(s.max_abs, mx);
         int ref_next = s.ref.tokens[pos + 1];
-        if (am != ref_next && s.first_argmax_part < 0) s.first_argmax_part = pos;
+        // only the rows that choose a token (P-1 onward): a prompt row's argmax is a guess at a fixed token
+        if (pos >= P - 1 && am != ref_next && s.first_argmax_part < 0) s.first_argmax_part = pos;
         char b[160];
         std::snprintf(b, sizeof b, ",\"eq\":%s,\"max_abs\":%.9g,\"nan\":%s,\"ref_next\":%d", eq ? "true" : "false", mx,
                       nan ? "true" : "false", ref_next);
