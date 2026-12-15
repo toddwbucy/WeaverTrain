@@ -10,6 +10,8 @@ Commands (every output directory must be new; locations come from .env)::
     context_room.py build --out DIR            # CR-INSTRUMENT: compile room.cpp, record its sha256
     context_room.py run --build DIR --out DIR --watch LOGDIR
                                                # CR-FIT, CR-SERIES, CR-ISOLATION, CR-WATCH
+    context_room.py run ... --series 4 --full-prefill
+                                               # CR-FIT-FULL: one series, full prefill at every step
     context_room.py table --out DIR            # the report's tables, from records.jsonl
 
 Any failure that is not a memory failure stops the run and keeps the records written so far.
@@ -279,18 +281,26 @@ def bisect(passes) -> tuple[int | None, list[int]]:
     return g[lo], tried
 
 
-def fit_series(ctx: dict, s: dict) -> dict:
+def fit_series(ctx: dict, s: dict, full: bool = False) -> dict:
+    """CR-FIT. With FULL (CR-FIT-FULL), the test at every bisection step is the full prefill of every
+    context, so the size found is confirmed by its own step and no separate confirm runs."""
     name = f"s{s['series']}"
+    mode, kind = ("confirm", "full") if full else ("probe", "probe")
+    tags = {}
 
     def passes(size):
-        rec = probe(ctx, contexts=s["contexts"], size=size, cache=s["cache"], mode="probe",
-                    adapter=s["adapter"], tag=f"{name}-probe-{size}")
+        rec = probe(ctx, contexts=s["contexts"], size=size, cache=s["cache"], mode=mode,
+                    adapter=s["adapter"], tag=f"{name}-{kind}-{size}")
         watch(ctx)
+        tags[size] = rec["tag"]
         return rec["verdict"] == "pass"
 
     found, tried = bisect(passes)
-    out = {**s, "found": found, "probed": tried}
-    if found is not None:
+    out = {**s, "found": found, "probed": tried, "method": "full-prefill" if full else "qm-fit"}
+    if full:
+        out["confirmed"] = found is not None
+        out["confirm_tag"] = tags.get(found)
+    elif found is not None:
         rec = probe(ctx, contexts=s["contexts"], size=found, cache=s["cache"], mode="confirm",
                     adapter=s["adapter"], tag=f"{name}-confirm-{found}")
         watch(ctx)
@@ -358,7 +368,7 @@ def watch(ctx: dict) -> None:
 
 
 # ---------------------------------------------------------------------- the run
-def run(build_dir: Path, out: Path, watch_log: Path) -> dict:
+def run(build_dir: Path, out: Path, watch_log: Path, only: int | None = None, full: bool = False) -> dict:
     b = json.loads((build_dir / "build.json").read_text())
     require(sha256_file(Path(b["binary"])) == b["binary_sha256"], "CR-INSTRUMENT: the binary changed")
     code = commit_identity()
@@ -382,15 +392,19 @@ def run(build_dir: Path, out: Path, watch_log: Path) -> dict:
     rec = {"build": b, "code": code, "model": {"path": str(model), "sha256": sha256_file(model)},
            "lora": {"path": str(lora), "sha256": sha256_file(lora)},
            "text": {"files": files, "sha256": hashlib.sha256(text.encode()).hexdigest()},
-           "bus": ctx["bus"], "started_at": now(), "series": [], "status": "running"}
+           "bus": ctx["bus"], "started_at": now(), "series": [], "status": "running",
+           "only": only, "method": "full-prefill" if full else "qm-fit"}
     save = lambda: (out / "run.json").write_text(json.dumps(rec, indent=1, default=str) + "\n")  # noqa: E731
     save()
     try:
         for s in SERIES:
-            rec["series"].append(fit_series(ctx, s))
+            if only is not None and s["series"] != only:
+                continue
+            rec["series"].append(fit_series(ctx, s, full))
             rec["watch"] = ctx.get("watch_last")
             save()
-        rec["isolation"] = isolation(ctx)
+        if only is None:
+            rec["isolation"] = isolation(ctx)
         watch(ctx)
         rec["watch"] = ctx.get("watch_last")
         rec["status"] = "done"
@@ -438,6 +452,10 @@ def main(argv=None) -> int:
     p.add_argument("--build", required=True, type=Path)
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--watch", required=True, type=Path, help="the forward stage's server log directory")
+    p.add_argument("--series", type=int, choices=[s["series"] for s in SERIES],
+                   help="one series alone (no isolation check)")
+    p.add_argument("--full-prefill", action="store_true",
+                   help="CR-FIT-FULL: the full prefill of every context is the test at every step")
     p = sub.add_parser("table")
     p.add_argument("--out", required=True, type=Path)
     a = ap.parse_args(argv)
@@ -445,7 +463,7 @@ def main(argv=None) -> int:
         if a.cmd == "build":
             print(json.dumps(build(a.out), indent=1))
         elif a.cmd == "run":
-            r = run(a.build, a.out, a.watch)
+            r = run(a.build, a.out, a.watch, a.series, a.full_prefill)
             print(json.dumps({"status": r["status"], "series": [(s["series"], s["found"], s.get("confirmed"))
                                                                  for s in r["series"]]}))
         else:

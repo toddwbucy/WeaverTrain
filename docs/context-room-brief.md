@@ -34,6 +34,12 @@ The cache type applies to K and V alike: f16 or q8_0.
 - Confirm the result: one full prefill that fills the window, in each context, one after the other.
   If it fails, the series is reported as it stands, with no stepping down and no retry.
 
+**CR-FIT-FULL.** A departure from QM-FIT, for series 4 only, on the Planner's word of 2026-12-15.
+- Why: at 66,560 per context, both q8_0 contexts passed the 512-token probe, then the confirming full prefill ran out of memory.
+  The CUDA memory pool grows with the tokens in a q8_0 cache under flash attention, and a short probe does not reach that growth.
+- So the test at every bisection step is the full prefill of both contexts, one after the other. The grid, the order and the "no" rule are those of CR-FIT.
+- The size found is confirmed by its own step. No separate confirm runs.
+
 **CR-SERIES.** Four series:
 
 | Series | Contexts | Cache |

@@ -145,8 +145,26 @@ def test_a_crash_keeps_the_run_record_marked_failed(tmp_path, monkeypatch):
     for k, v in {"WEAVER_TRAIN_ROOM_MODEL": binary, "WEAVER_TRAIN_ROOM_LORA": binary,
                  "WEAVER_TRAIN_ROOM_GPU_BUS": "00000000:02:00.0"}.items():
         monkeypatch.setenv(k, str(v))
-    monkeypatch.setattr(cr, "fit_series", lambda ctx, s: 1 / 0)
+    monkeypatch.setattr(cr, "fit_series", lambda ctx, s, full=False: 1 / 0)
     with pytest.raises(ZeroDivisionError):
         cr.run(build, tmp_path / "out", logs)
     rec = json.loads((tmp_path / "out" / "run.json").read_text())
     assert rec["status"] == "failed" and rec["error"].startswith("ZeroDivisionError")
+
+
+def test_full_prefill_tests_every_step_with_the_whole_window(monkeypatch):
+    """CR-FIT-FULL: every bisection step is a full prefill; the size found needs no separate confirm."""
+    calls = []
+
+    def fake_probe(ctx, *, contexts, size, cache, mode, adapter, tag):
+        calls.append((mode, size, tag))
+        return {"tag": tag, "verdict": "pass" if size <= 60416 else "memory"}
+
+    monkeypatch.setattr(cr, "probe", fake_probe)
+    monkeypatch.setattr(cr, "watch", lambda ctx: None)
+    out = cr.fit_series({}, cr.SERIES[3], full=True)
+    assert out["found"] == 60416 and out["confirmed"] is True and out["method"] == "full-prefill"
+    assert {m for m, _, _ in calls} == {"confirm"} and out["confirm_tag"] == "s4-full-60416"
+    calls.clear()
+    out = cr.fit_series({}, cr.SERIES[3], full=False)
+    assert [m for m, _, _ in calls].count("confirm") == 1 and out["method"] == "qm-fit"
