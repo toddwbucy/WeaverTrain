@@ -85,7 +85,7 @@ A reply that does not parse is recorded as `unparsed`, with its text. It is neve
 - The operator fills `verdict` with `correct` or `incorrect`, optional reasons from the Spec's list, and a note.
 - `review-in` appends each filled row to `verdicts` with the time. A row whose verdict, reasons and note equal the latest entry adds nothing.
 - The agreement number and the 2x2 table come from the `agreement` query.
-  On which side the agent's "minor drift" falls is the operator's call (`agree_minor_drift`). Until he picks, the report gives both.
+  The agent's "minor drift" counts as Correct, as in the operator's forward bar (his ruling of 2026-12-15, `agree_minor_drift`).
 - The review files hold sample text. They stay on the machine and are never committed.
 
 **HG-RECORD.** Every result carries the engine label `llama-cpp-gguf`, the base GGUF sha256, the server build, the flags and the cache flag.

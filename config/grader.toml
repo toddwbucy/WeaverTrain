@@ -75,7 +75,8 @@ set_order = ["heldout", "training_sample", "reverse_pool", "existing", "conversa
 agree_seed = 2043
 agree_count = 50
 # The agent's "minor drift" in the agreement table: "correct", "incorrect", or "pending" (both shown).
-agree_minor_drift = "pending"
+# The operator's ruling (2026-12-15): it counts as Correct, as in his forward bar.
+agree_minor_drift = "correct"
 reasons = ["minor drift", "meaning lost", "data altered", "still STE", "STE source lost meaning"]
 
 [reverse]

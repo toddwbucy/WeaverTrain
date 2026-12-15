@@ -781,6 +781,7 @@ def test_r1_agreement_minor_drift_is_a_setting_shown_both_ways(world):
     path = world["tmp"] / "agree.csv"
     grader_review.review_out(db, cfg, "agree", path, [run_id])
     grade_all(db, cfg, "agree", path, "correct")
+    cfg["review"]["agree_minor_drift"] = "pending"
     n = st.agreement(db)["n"]
     assert st.agreement(db, minor_drift="incorrect")["agree"] == 0
     assert st.agreement(db, minor_drift="correct")["agree"] == n
@@ -801,3 +802,18 @@ def test_r1_pick_forward_is_refused_once_pairs_are_sealed(world):
     grader.reverse_pairs(db, cfg, pool)
     with pytest.raises(grader.GraderError, match="sealed"):
         grader.pick_forward(db, cfg)
+
+
+def test_minor_drift_counts_as_correct_by_the_operators_ruling(world):
+    """The operator's ruling of 2026-12-15: the agent's minor drift counts as Correct in the agreement."""
+    db = world["db"]
+    cfg = grader.load_config()
+    assert cfg["review"]["agree_minor_drift"] == "correct"
+    world["stub"].reply = lambda s, u, b: (("VERDICT: minor drift\nDRIFT: omission\nREASON: small.", "eos")
+                                           if s.startswith("GRADE") else default_reply(s, u, b))
+    run_id = run_all(world, adapter="new-epoch-1")
+    path = world["tmp"] / "agree.csv"
+    grader_review.review_out(db, world["cfg"], "agree", path, [run_id])
+    grade_all(db, world["cfg"], "agree", path, "correct")
+    text = grader_report.report(db, cfg)
+    assert "minor drift as correct:" in text and "pending" not in text and "as incorrect" not in text
