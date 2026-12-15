@@ -353,8 +353,8 @@ def watch(ctx: dict) -> None:
     during = read_calls(ctx["watch"], ctx["watch_at"], before=False)
     c = change(ctx["watch_before"], during)
     ctx["watch_last"] = {"before": len(ctx["watch_before"]), "during": len(during), "change": c, "at": now()}
-    require(c is None or abs(c) <= WATCH_LIMIT,
-            f"CR-WATCH: the forward run's decode rate moved by {c:+.1%}; the measurement stops")
+    if c is not None and abs(c) > WATCH_LIMIT:
+        raise RoomError(f"CR-WATCH: the forward run's decode rate moved by {c:+.1%}; the measurement stops")
 
 
 # ---------------------------------------------------------------------- the run
@@ -394,8 +394,8 @@ def run(build_dir: Path, out: Path, watch_log: Path) -> dict:
         watch(ctx)
         rec["watch"] = ctx.get("watch_last")
         rec["status"] = "done"
-    except RoomError as e:
-        rec["status"], rec["error"] = "failed", str(e)
+    except Exception as e:  # any stop keeps the record, marked failed
+        rec["status"], rec["error"] = "failed", f"{type(e).__name__}: {e}"
         raise
     finally:
         rec["ended_at"] = now()

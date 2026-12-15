@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -118,3 +119,34 @@ def test_outputs_stay_new_and_outside_the_repository(tmp_path):
         cr.new_dir(d)
     with pytest.raises(cr.RoomError, match="outside the repository"):
         cr.new_dir(cr.REPO / "docs" / "room-test-never-made")
+
+
+def test_the_watch_waits_quietly_until_three_calls_compare(tmp_path):
+    """Too few forward calls to compare is not a stop (the first s98 launch crashed here)."""
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "002-x.server.log").write_text(SERVER * 3)
+    at = cr.log_sizes(logs)
+    ctx = {"watch": logs, "watch_at": at, "watch_before": cr.read_calls(logs, at, before=True)}
+    cr.watch(ctx)
+    assert ctx["watch_last"]["change"] is None and ctx["watch_last"]["during"] == 0
+
+
+def test_a_crash_keeps_the_run_record_marked_failed(tmp_path, monkeypatch):
+    build = tmp_path / "build"
+    build.mkdir()
+    binary = build / "room"
+    binary.write_bytes(b"x")
+    src = cr.commit_identity()["files"]["scripts/context_room/room.cpp"]
+    (build / "build.json").write_text(json.dumps({"binary": str(binary), "binary_sha256": cr.sha256_file(binary),
+                                                  "source_sha256": src}))
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    for k, v in {"WEAVER_TRAIN_ROOM_MODEL": binary, "WEAVER_TRAIN_ROOM_LORA": binary,
+                 "WEAVER_TRAIN_ROOM_GPU_BUS": "00000000:02:00.0"}.items():
+        monkeypatch.setenv(k, str(v))
+    monkeypatch.setattr(cr, "fit_series", lambda ctx, s: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        cr.run(build, tmp_path / "out", logs)
+    rec = json.loads((tmp_path / "out" / "run.json").read_text())
+    assert rec["status"] == "failed" and rec["error"].startswith("ZeroDivisionError")
