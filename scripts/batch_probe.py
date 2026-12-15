@@ -309,6 +309,44 @@ def card_now(bus: str) -> int | None:
                       used)
 
 
+# ---------------------------------------------------------------------- the watch (BR-WATCH)
+def per_log_calls(d: Path, since: dict[str, int]) -> dict[str, tuple[list, list]]:
+    """For each forward server log: its calls before the plan's start and its calls since. A log that
+    began after the start has no calls before."""
+    out = {}
+    for p in sorted(d.glob("*.server.log")):
+        data = p.read_bytes()
+        at = since.get(p.name, 0)
+        out[p.name] = (cr.calls(data[:at].decode("utf-8", errors="replace")),
+                       cr.calls(data[at:].decode("utf-8", errors="replace")))
+    return out
+
+
+def same_run_change(per_log: dict[str, tuple[list, list]]) -> float | None:
+    """The median relative change of the decode rate, each call during the plan against the median of
+    the earlier calls of the same run (the same server log, so the same arm) with a like prompt length
+    (s98's buckets of 2,048 tokens, three calls or more). Runs are never compared with each other: an
+    adapter run decodes slower than a base run by itself. None until three calls can be compared."""
+    ratios = []
+    for before, during in per_log.values():
+        by: dict[int, list[float]] = {}
+        for n, r in before:
+            by.setdefault(n // cr.BUCKET, []).append(r)
+        ref = {k: statistics.median(v) for k, v in by.items() if len(v) >= 3}
+        ratios += [r / ref[n // cr.BUCKET] - 1 for n, r in during if n // cr.BUCKET in ref]
+    return statistics.median(ratios) if len(ratios) >= 3 else None
+
+
+def watch(ctx: dict) -> None:
+    per = per_log_calls(ctx["watch"], ctx["watch_at"])
+    c = same_run_change(per)
+    ctx["watch_last"] = {"before": sum(len(b) for b, _ in per.values() if b),
+                         "during": sum(len(d) for b, d in per.values() if b), "change": c,
+                         "method": "same-run", "at": cr.now()}
+    if c is not None and abs(c) > cr.WATCH_LIMIT:
+        raise BatchError(f"BR-WATCH: the forward run's decode rate moved by {c:+.1%}; the measurement stops")
+
+
 # ---------------------------------------------------------------------- the run
 def done_tags(out: Path) -> set[str]:
     f = out / "steps.jsonl"
@@ -380,7 +418,7 @@ def run(name: str, build_dir: Path, prompts_dir: Path, out: Path, watch_log: Pat
     at = cr.log_sizes(watch_log)
     ctx = {"binary": b["binary"], "out": out, "prompts": prompts_dir, "model": rec["model"]["path"],
            "lora": rec["lora"]["path"], "bus": rec["bus"], "code": code, "watch": watch_log, "watch_at": at,
-           "watch_before": cr.read_calls(watch_log, at, before=True)}
+           "watch_before": None}
     save = lambda: (out / "run.json").write_text(json.dumps(rec, indent=1, default=str) + "\n")  # noqa: E731
     save()
     done = done_tags(out)
@@ -396,10 +434,7 @@ def run(name: str, build_dir: Path, prompts_dir: Path, out: Path, watch_log: Pat
                 return rec
             require(r["verdict"] == "pass", r.get("error") or f"BR-STEP: step {s['tag']} failed "
                                                               f"(exit {r['exit']}, {(r['result'] or {}).get('status')})")
-            try:
-                cr.watch(ctx)
-            except cr.RoomError as e:
-                raise BatchError(str(e).replace("CR-", "BR-")) from e
+            watch(ctx)
             rec["watch"] = ctx.get("watch_last")
             save()
         rec["status"] = "done"

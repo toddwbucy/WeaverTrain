@@ -258,3 +258,50 @@ def test_a_model_other_than_the_graders_base_is_refused(rig, monkeypatch):
     (Path(bp.os.environ["WEAVER_TRAIN_BATCH_MODEL"])).write_bytes(b"other")
     with pytest.raises(bp.BatchError, match="grader's base"):
         bp.run("smoke", rig["build"], rig["prompts"], rig["out"], rig["watch"], False)
+
+
+# ---------------------------------------------------------------------- the watch
+def call_text(n: int, rate: float) -> str:
+    return (f"prompt eval time =   100.00 ms / {n:5d} tokens (    0.90 ms per token,  1000.00 tokens per second)\n"
+            f"       eval time =   500.00 ms /    90 tokens (   50.00 ms per token, {rate:6.2f} tokens per second)\n")
+
+
+def test_an_arm_change_between_runs_does_not_stop_the_plan(tmp_path):
+    d = tmp_path / "logs"
+    d.mkdir()
+    base = d / "003-base.server.log"
+    base.write_text("".join(call_text(14600, 20.0) for _ in range(10)))
+    since = {base.name: base.stat().st_size}  # the plan starts: only base calls exist
+    (d / "004-adapter.server.log").write_text("".join(call_text(14600, 16.8) for _ in range(10)))
+    per = bp.per_log_calls(d, since)
+    assert per["004-adapter.server.log"][0] == []  # a run begun after the start has no baseline
+    assert bp.same_run_change(per) is None
+    # the s98 watch, base before and adapter during, would have stopped it
+    assert bp.cr.change(bp.cr.read_calls(d, since, True), bp.cr.read_calls(d, since, False)) == pytest.approx(-0.16)
+
+
+def test_a_slowdown_within_one_run_stops_the_plan(tmp_path):
+    d = tmp_path / "logs"
+    d.mkdir()
+    log = d / "004-adapter.server.log"
+    log.write_text("".join(call_text(14600, 16.8) for _ in range(5)) + call_text(250, 30.0))
+    since = {log.name: log.stat().st_size}
+    with open(log, "a") as f:
+        f.write("".join(call_text(14600, 15.0) for _ in range(3)) + call_text(250, 10.0))
+    c = bp.same_run_change(bp.per_log_calls(d, since))
+    assert c == pytest.approx(15.0 / 16.8 - 1)  # the short call has no like-length baseline
+    ctx = {"watch": d, "watch_at": since}
+    with pytest.raises(bp.BatchError, match="BR-WATCH"):
+        bp.watch(ctx)
+    assert ctx["watch_last"]["method"] == "same-run"
+
+
+def test_too_few_calls_give_no_figure(tmp_path):
+    d = tmp_path / "logs"
+    d.mkdir()
+    log = d / "004.server.log"
+    log.write_text("".join(call_text(14600, 16.8) for _ in range(3)))
+    since = {log.name: log.stat().st_size}
+    with open(log, "a") as f:
+        f.write(call_text(14600, 10.0) * 2)
+    assert bp.same_run_change(bp.per_log_calls(d, since)) is None
