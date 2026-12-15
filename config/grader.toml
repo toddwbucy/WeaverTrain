@@ -1,0 +1,88 @@
+# s96 (docs/grader-headless-brief.md): the headless grader of docs/grader-agent-Spec.md.
+# Locations come from .env and a local handover file only: WEAVER_TRAIN_GGUF_CUDA_TOOLCHAIN
+# (the s80 CUDA build) and WEAVER_TRAIN_GRADER_GPU_BUS (the one card the grader may use).
+
+engine = "llama-cpp-gguf"   # GRADER-ENGINE: never pooled with python-hf
+build_caveat = "CUDA build with CCCL 3.5.0, outside the SPU's CCCL window (3.1.4 to 3.3.4): our build, not the SPU's"
+
+[base]
+# GRADER-BASE
+gguf_sha256 = "bd4d72b3377da4ab95b192575e4cd01d2babeb7042a1ebfa1e0e4d5345f5f888"
+derived_tree = "4022bccb793a5afd78b4b7f6e1d90fe880594dfab146f6b32b660fb9a82f6bc5"
+revision = "9e668ce1c538387ef24d3644e9b0606647762636"
+
+[server]
+# HG-SERVER. The binary is <WEAVER_TRAIN_GGUF_CUDA_TOOLCHAIN>/<build_dir>/bin/llama-server.
+build_dir = "build-s80"
+version = "version: 8783 (e21cdc11a)"
+build_info = "b8783-e21cdc11a"    # the server log's build_info line
+context = 32768
+flags = ["-ngl", "all", "--fit", "off", "-fa", "on", "-np", "1", "--split-mode", "none",
+         "--main-gpu", "0", "--no-webui", "--ctx-checkpoints", "0", "--cache-reuse", "0"]
+cache_off_flags = ["--no-cache-prompt", "--cache-ram", "0"]
+cache_on_flags = ["--cache-prompt", "--cache-ram", "0"]
+seed = 0
+idle_mib = 512          # the card must use less than this before a start
+ready_seconds = 600     # the longest wait for /health
+request_seconds = 3600  # the longest wait for one call
+
+[decode]
+# GRADER-DECODE: greedy, first output only.
+temperature = 0
+top_k = 1
+samplers = ["top_k"]
+budget_cap = 8192       # reply budget min(budget_cap, len(input) // 2 + budget_base)
+budget_base = 256
+grade_budget = 256
+think_end = "<|im_start|>assistant\n<think></think>"
+
+[prompts]
+# HG-PROMPTS: name = sha256. to_ste is the frozen folded prompt, installed from the machine.
+to_ste = "0fe2ee35a59f6b1e30734af4d7a72e32bd6dbc0e728abc98e32e2c609dad07ed"
+to_english = "86a8d416520d97d1b011f81e0c1ef0a917ab3ea8a5197c5a46117aa0ca048e0d"
+grade = "2649ece1ca20906cb53cec9ac0e3f63303bb7079e7e3285f0fbeec36f67b8dcb"
+
+[checks]
+# GRADER-CHECK
+approved_verbs = "c622bc230bc0c29512ef16990f527bf32a5ffaffbe955f73751251a7e5ab4693"
+checker_bundle = "e21370fcd140a4bb5e7a0d2dd415c58d8ecead9333a9e730adb66ab96e7a851c"
+limit_instruction = 20
+limit_description = 25
+
+[samples]
+# GRADER-SAMPLES and HG-SAMPLES
+heldout_input = "b72e736069c4b05936460478f68c9b4fb9c167e3ae4f37d85d8489024a288af8"
+heldout_count = 100
+heldout_seed = 2030
+training_ids = "e186c3bdbd87bff4a2a2585301e7e8277526226b95282f9d4536e94cdfaa1fd9"
+training_input = "f6dd1d857a14e0ce32495037baac48086af059230f8c42c7b6a02a18fdc62723"
+training_count = 50
+training_seed = 2034
+kit_100 = "d2f4937aeef40a7b178faf19ba1790e578d2b397e965f7289d929d1c6c9c4dcd"
+kit_500 = "1e80e935c0008e0ca44dd9af633f3f0c29678f1799d0cb62d816102ca4ff489c"
+# The Spec says 400. By trajectory UUID (GRADER-DISJOINT) it is 399: kit-500 segment k108 shares
+# its trajectory with heldout t085 (kit-500 k404). Awaiting the operator's ruling.
+reverse_count = 399
+batch_200 = "de201c0f342be8a12ff376b81b87d1e8078e8bb8dc874a56b3fc1a6d4f9c890e"
+batch_200_2 = "4214931200cefdd05977c0d0cbfcb69376f205d4da07c423fe955d6fd4b7f5b4"
+existing_seed = 2041
+existing_count = 900
+set_order = ["heldout", "training_sample", "reverse_pool", "existing", "conversations"]
+
+[review]
+# GRADER-BLIND, GRADER-AGREE
+item_seed = 2042
+agree_seed = 2043
+agree_count = 50
+reasons = ["minor drift", "meaning lost", "data altered", "still STE", "STE source lost meaning"]
+
+[reverse]
+# GRADER-REVERSE-DATA
+split_seed = 2044
+heldout_count = 100
+
+[forward]
+# GRADER-STAGE-FORWARD
+sets = ["heldout", "training_sample"]
+hops = 3
+old_adapter = "granite-r1-epoch-2"   # the old adapter is compared, never picked
