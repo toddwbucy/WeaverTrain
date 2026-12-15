@@ -1,6 +1,6 @@
 # Report: the context room on one A6000 (s98)
 
-Measured on 2026-12-15 from 14:59 to 15:11 UTC, by `scripts/context_room.py` at `50db53026ec041d020f991b8448d7eec4fa62935` (the draft PR's head, by the operator's wish).
+Measured on 2026-12-15, from the draft PR's head by the operator's wish: the four series and the isolation check from 14:59 to 15:11 UTC at `50db53026ec041d020f991b8448d7eec4fa62935`, and series 4 again from 15:13 to 15:31 UTC at `e0634a26e01536d13ef1309697cb7c1461a8b40f`, all by `scripts/context_room.py`.
 The clauses are in [`context-room-brief.md`](context-room-brief.md).
 
 ## Inputs
@@ -22,15 +22,28 @@ Buffers are as the engine's log states them, at the confirming load.
 | 1 | 1 | f16 | 73,728 | yes | 18,432 | 312.01 | 48,322 |
 | 2 | 1 | q8_0 | 131,072 (the grid's top) | yes | 17,408 | 408.09 | 47,892 |
 | 3 | 2, adapter on the second | f16 | 34,816 | yes | 8,704 / 8,704 | 288.01 / 288.01 | 48,134 |
-| 4 | 2, adapter on the second | q8_0 | 66,560 passed the probe | **no** | 8,840 / 8,840 | 283.09 / 283.09 | out of memory |
+| 4 | 2, adapter on the second | q8_0 | 64,512 (CR-FIT-FULL, see below) | yes, at every step | 8,568 / 8,568 | 341.09 / 341.09 | 48,430 |
 
 - **Shared by every series:** the model buffer, 29,250.52 MiB. Series 3 and 4 add a LoRA buffer of 536 MiB.
 - **Series 1 equals s80's 73,728** with the server, as it should.
-- **Series 4, reported as it stands (CR-FIT):**
-  - At 66,560, both contexts allocated and passed the 512-token probe: 48,402 MiB in use.
-  - The confirming full prefill of context 1 then failed with a CUDA out-of-memory error, while the CUDA memory pool grew (`cuMemCreate`).
-  - The compute scratch of a q8_0 cache under flash attention grows with the tokens already in the cache. A 512-token probe does not reach that growth.
-  - So 66,560 is an upper bound, not a result. The largest size that passes a full prefill is not measured.
+- **Series 4 first ran under QM-FIT:**
+  - At 66,560 per context both contexts allocated and passed the 512-token probe, with 48,402 MiB in use.
+  - The confirming full prefill of context 1 then failed with a CUDA out-of-memory error while the CUDA memory pool grew (`cuMemCreate`).
+  - The compute scratch of a q8_0 cache under flash attention grows with the tokens already in the cache, and a 512-token probe does not reach that growth.
+- **Series 4 was then rerun alone under CR-FIT-FULL**, a departure from QM-FIT on the Planner's word: the full prefill of both contexts was the test at every bisection step.
+  - It ran from `e0634a26e01536d13ef1309697cb7c1461a8b40f`, 15:13 to 15:31 UTC.
+  - 64,512 per context passed both full prefills (94.1 s and 106.8 s). 65,536 ran out of memory in the full prefill.
+
+  | Size per context | Full prefill of both contexts | GPU in use at the end (MiB) |
+  |---|---|---|
+  | 35,840 | passed | 40,422 |
+  | 51,200 | passed | 44,714 |
+  | 59,392 | passed | 47,002 |
+  | 63,488 | passed | 48,146 |
+  | 64,512 | passed | 48,430 |
+  | 65,536 | out of memory | - |
+  | 67,584 | out of memory at allocation | - |
+
 - **Prefill time of the confirms:**
 
   | Series | Prefill | Seconds |
@@ -38,6 +51,7 @@ Buffers are as the engine's log states them, at the confirming load.
   | 1 | 73,728 tokens | 108.5 |
   | 2 | 131,072 tokens | 277.2 |
   | 3 | 34,816 + 34,816 tokens | 39.1 + 46.5 |
+  | 4 | 64,512 + 64,512 tokens | 94.1 + 106.8 |
 
 ## Isolation (CR-ISOLATION)
 
@@ -50,8 +64,10 @@ So the adapter attached to one context does not change the other context's outpu
 ## Watch (CR-WATCH)
 
 The forward stage's decode rate during the measurement, against the calls before it with a like prompt length:
-- 35 calls compared against 365;
-- median change +2.5%, inside the 5% limit.
+- the four series: 35 calls compared against 365, median change +2.5%;
+- the series 4 rerun: 53 calls against 406, median change -0.6%.
+
+Both are inside the 5% limit.
 
 ## Notes
 
