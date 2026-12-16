@@ -6,13 +6,18 @@ brief says.
 
 ## Result
 
-- **No arm differs from the base model in the pooled modal share.** Under every reading,
-  each arm's 95% interval holds every other arm's point value. The best point value under
-  the main reading (approved verbs, noun kind) is epoch 1 at 50.8% (41.7 to 60.4); the base
-  model is at 47.5% (39.6 to 55.8).
+- **No arm shows a difference from the base model in the pooled modal share.** For each
+  arm, the paired difference from the base (the same intents resampled for both arms) has a
+  95% interval that holds 0, under every reading. Under the main reading (approved verbs,
+  noun kind) the differences run from +0.4 points (epoch 3) to +3.3 points (epoch 1); the
+  widest interval is epoch 1's, -5.0 to +12.5 points. Across all arms and readings the
+  intervals reach from -9.2 to +12.5 points, so a change of that size is not ruled out.
+- Pooled modal share under the main reading: base 47.5% (39.6 to 55.8), epoch 1 50.8%
+  (41.7 to 60.4). The per-arm intervals overlap.
 - About half of the phrasings of an intent end at the intent's most common head pair (noun
-  kind), and about one third (noun word). Ten phrasings of one intent do not collapse to one
-  pair on any arm.
+  kind), and about one third (noun word). No arm collapses every intent: under noun kind one
+  intent (review-results) has all ten phrasings on one pair, on epochs 1, 3 and 4 only; under
+  noun word no intent does on any arm (the most is 9 of 10).
 - **The adapters change three side readings.** These are side readings, never bars:
   - Shared modal pairs (distinctness): the base model has 7 intents whose modal pair is
     also another intent's modal pair (noun kind). Every adapter has 0. Epoch 3 has 2 under
@@ -36,7 +41,8 @@ brief says.
   (temperature 0, top_k 1, seed 0). 240 calls per arm, 1,440 in all.
 - Two cards, one arm per card; no arm repeated.
 - Pooled shares are the mean over the 24 intents, with a bootstrap interval over intents
-  (B = 10000, seed 105). Per-intent shares have Wilson intervals.
+  (B = 10000, seed 105). Each arm's difference from the base uses a paired bootstrap over
+  the same intents. Per-intent shares have Wilson intervals.
 
 ## Record
 
@@ -94,6 +100,19 @@ brief says.
 | granite-s81-a-epoch-2 | 32.5% | 25.8 to 40.4 | 10.8% | 4.2 to 18.8 | 50.8% | 42.5 to 59.6 | 0 |
 | granite-s81-a-epoch-3 | 32.1% | 25.0 to 40.0 | 12.1% | 5.4 to 20.0 | 49.6% | 41.2 to 58.3 | 2 |
 | granite-s81-a-epoch-4 | 32.1% | 25.4 to 39.6 | 11.2% | 4.6 to 18.8 | 50.4% | 42.1 to 59.2 | 0 |
+
+### Each arm minus the base (paired over intents)
+
+The modal share of the arm minus that of the base, in points, with a bootstrap that
+resamples the same 24 intents for both arms (B = 10000, seed 105).
+
+| Arm | approved/kind | approved/word | technical/kind | technical/word |
+|---|---|---|---|---|
+| granite-r1-epoch-2 | +1.3 (-5.8 to +9.6) | -0.8 (-7.5 to +7.1) | +0.8 (-6.2 to +8.8) | -1.3 (-7.5 to +6.7) |
+| granite-s81-a-epoch-1 | +3.3 (-5.0 to +12.5) | +1.3 (-6.2 to +9.6) | +3.3 (-4.6 to +12.1) | +0.8 (-6.2 to +9.2) |
+| granite-s81-a-epoch-2 | +1.7 (-5.4 to +10.0) | -0.8 (-7.5 to +7.1) | +1.3 (-5.4 to +9.2) | -1.7 (-7.9 to +6.2) |
+| granite-s81-a-epoch-3 | +0.4 (-6.7 to +8.3) | -2.5 (-9.2 to +5.0) | +1.2 (-5.0 to +8.3) | -2.1 (-8.3 to +5.0) |
+| granite-s81-a-epoch-4 | +1.7 (-5.4 to +9.6) | -2.1 (-8.8 to +5.4) | +2.1 (-4.6 to +9.6) | -2.1 (-7.9 to +5.0) |
 
 ### Per intent, reading approved/kind
 
