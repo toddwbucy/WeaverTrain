@@ -110,13 +110,12 @@ def test_tool_calls_given_as_text_are_read():
     assert ast.literal_eval(repr(parts[2]["text"])).startswith("[call execute_bash]")
 
 
-def test_the_ste_condition_replaces_only_the_agents_prose():
+def test_the_turn_is_the_english_task_and_messages_as_they_are():
     m = msgs(n_pairs=1)
     w = cp.window(m, upto=len(m))
-    en = cp.turn_text(w, "TASK")
-    st = cp.turn_text(w, "TASK", {"m2/content": "I examine the file.", "m2/think0": "I think that idea."})
-    assert "Step 0: I look at the file." in en and "I examine the file." in st
-    assert "[think] I think that idea." in st and "[call execute_bash]" in st and "xxxx" in st
+    t = cp.turn_text(w, w["task"])
+    assert t.startswith("# Task\n\nFix the bug in `parse()` please.")
+    assert "Step 0: I look at the file." in t and "[think] idea 0" in t and "[call execute_bash]" in t
 
 
 def test_the_user_message_names_the_kind():
@@ -197,30 +196,39 @@ def test_a_repeated_uuid_is_resolved_by_the_rows_text(tmp_path):
         cp.trajectories(f, [row | {"reference": "Not there."}])
 
 
-# ------------------------------------------------------------------ CS-TRANSLATE
-def test_a_task_keeps_its_english_when_its_call_or_placeholder_check_fails():
-    ok = {"ste": "Find the bug.", "checks": {"placeholders": {"ok": True}}}
-    lost = {"ste": "Find the bug.", "checks": {"placeholders": {"ok": False}}}
-    failed = {"ste": None, "checks": None}
-    assert cp.keep_english(ok) is None
-    assert cp.keep_english(lost) == "placeholder check failed"
-    assert cp.keep_english(failed) == "call failed"
-
-
-def test_subset_prose_that_fails_its_placeholder_check_stays_english(tmp_path):
-    w = {"task": "Fix it.", "dropped": 0,
-         "kept": [{"role": "assistant", "parts": [{"type": "prose", "key": "m1/content", "text": "I look at A."},
-                                                  {"type": "prose", "key": "m2/content", "text": "I look at B."}]}]}
-    rows = [{"row_id": "r1", "kind": "final", "subset": True, "window": w}]
-    good = {"checks": {"placeholders": {"ok": True}}}
-    bad = {"checks": {"placeholders": {"ok": False}}}
-    tr = [{"item": "r1/task", "ste": "Fix it.", **good},
-          {"item": "r1/m1/content", "ste": "STE-ONE", **good},
-          {"item": "r1/m2/content", "ste": "STE-TWO", **bad}]
+# ------------------------------------------------------------------ the arms' inputs and the content grade
+def fixture(tmp_path):
+    w = {"task": "Fix `f()`.", "dropped": 0, "kept": [{"role": "assistant", "parts": [
+        {"type": "prose", "key": "m2/content", "text": "I look at A."}]}]}
+    rows = [{"row_id": f"r{i}", "kind": "final" if i < 3 else "narration", "subset": i in (0, 3), "window": w}
+            for i in range(6)]
     cp.write_jsonl(tmp_path / "rows.jsonl", rows)
-    cp.write_jsonl(tmp_path / "items.jsonl", [{"item": x["item"]} for x in tr])
-    cp.write_jsonl(tmp_path / "translate-0of1.jsonl", tr)
+    (tmp_path / "arms").mkdir()
+    for arm in cp.ARMS:
+        cp.write_jsonl(tmp_path / "arms" / f"{arm}.jsonl",
+                       [{"row_id": r["row_id"], "kind": r["kind"], "reply": f"{arm} {r['row_id']}",
+                         "answer": "" if (arm == cp.ADAPTED and r["row_id"] == "r5") else f"{arm} {r['row_id']}",
+                         "call": {"failed": False}, "checks": None} for r in rows])
+    return rows
+
+
+def test_the_turns_are_english_one_per_row(tmp_path):
+    rows = fixture(tmp_path)
     rec = cp.turns(tmp_path)
-    ste = [json.loads(ln) for ln in open(tmp_path / "turns.jsonl") if '"context-ste"' in ln][0]
-    assert "STE-ONE" in ste["masked"] and "STE-TWO" not in ste["masked"] and "I look at B." in ste["masked"]
-    assert rec["kept_english"] == [{"item": "r1/m2/content", "reason": "placeholder check failed"}]
+    t = cp.read_jsonl(tmp_path / "turns.jsonl")
+    assert rec["turns"] == len(rows) == len(t) and "cond" not in t[0]
+    assert "[[C1]]" in t[0]["masked"] and "I look at A." in t[0]["masked"]
+    assert t[0]["user"].endswith(cp.KIND_LINE["final"]) and t[5]["user"].endswith(cp.KIND_LINE["narration"])
+
+
+def test_the_content_grade_takes_its_points_from_the_base_reply(tmp_path):
+    fixture(tmp_path)
+    jobs = {j["job"]: j for j in cp.grade_jobs(tmp_path)}
+    assert len(jobs) == 18
+    assert jobs["kept/r0"]["text"] == f"{cp.ADAPTED} r0" and jobs["kept/r0"]["points_of"] == "r0"
+    assert jobs["reference/r0"]["text"] == "base r0" and jobs["reference/r0"]["points_of"] == "r0"
+    assert jobs["kept/r5"]["usable"] is False
+    for rid in ("r0", "r1", "r2"):
+        j = jobs[f"shuffled/{rid}"]
+        assert j["points_of"] != rid and j["points_of"] in ("r0", "r1", "r2")
+        assert j["text"] == f"{cp.ADAPTED} {rid}"
