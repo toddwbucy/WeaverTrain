@@ -343,7 +343,7 @@ def build(h: dict, out: Path) -> dict:
     (out / "compose-system.txt").write_text(system, encoding="utf-8")
     write_jsonl(out / "rows.jsonl", rows)
     write_jsonl(out / "items.jsonl", items)
-    rec = {"at": cl.now(), "rows": len(rows), "finals": sum(r["kind"] == "final" for r in rows),
+    rec = {"at": cl.now(), "code": grader.code_identity(cfg), "rows": len(rows), "finals": sum(r["kind"] == "final" for r in rows),
            "narrations": sum(r["kind"] == "narration" for r in rows), "subset": sorted(subset_ids(rows)),
            "items": len(items), "subset_items": len(items) - len(rows), "training_check": check,
            "dataset": {"file": dpath.name, "sha256": dsha,
