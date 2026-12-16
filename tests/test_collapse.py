@@ -138,3 +138,89 @@ def test_the_local_dictionary_loads_when_present():
     assert len({k for k, t in approved.verbs.values()}) == 208
     assert {t for _, t in both.verbs.values()} == {"approved", "technical"}
     assert [p.key("word") for p in lk.pairs("Read the configuration.", approved)] == ["read configuration"]
+
+
+# ------------------------------------------------------------------ PC-INTENTS and PC-SCORE
+import tomllib  # noqa: E402
+
+import collapse as cl  # noqa: E402
+
+
+def test_the_intents_and_the_laying_hold_their_shape():
+    laying = tomllib.loads(cl.LAYING.read_text(encoding="utf-8"))["kinds"]
+    lk.check_laying(laying)
+    intents = cl.load_intents()
+    cl.check_intents(intents, laying)
+    assert sum(len(i["phrasings"]) for i in intents) == 240
+    for path in (cl.INTENTS, cl.LAYING):
+        assert path.read_text(encoding="utf-8").isascii()
+
+
+def test_a_short_intent_set_is_refused():
+    laying = tomllib.loads(cl.LAYING.read_text(encoding="utf-8"))["kinds"]
+    intents = cl.load_intents()
+    with pytest.raises(cl.CollapseError):
+        cl.check_intents(intents[:23], laying)
+    bad = [dict(i) for i in intents]
+    bad[0] = dict(bad[0], phrasings=[dict(p, verb="approved") for p in bad[0]["phrasings"]])
+    with pytest.raises(cl.CollapseError):
+        cl.check_intents(bad, laying)
+
+
+def test_wilson_interval():
+    lo, hi = cl.wilson(8, 10)
+    assert round(lo, 2) == 0.49 and round(hi, 2) == 0.94
+    assert cl.wilson(0, 10)[0] == 0.0 and abs(cl.wilson(10, 10)[1] - 1.0) < 1e-9
+
+
+def test_modal_share_ties_and_no_pair():
+    m = cl.modal(["read file"] * 6 + ["examine file"] * 2 + [None] * 2)
+    assert m["modal"] == ["read file"] and m["modal_share"] == 0.6 and m["none_share"] == 0.2 and not m["tie"]
+    t = cl.modal(["a b"] * 4 + ["c d"] * 4 + [None] * 2)
+    assert t["tie"] and t["modal"] == ["a b", "c d"] and t["modal_share"] == 0.4
+    z = cl.modal([None] * 10)
+    assert z["modal"] == [] and z["modal_share"] == 0.0 and z["none_share"] == 1.0
+
+
+def test_bootstrap_is_fixed_by_its_seed():
+    xs = [0.1 * i for i in range(10)]
+    assert cl.bootstrap(xs, b=500) == cl.bootstrap(xs, b=500)
+    lo, hi = cl.bootstrap(xs, b=500)
+    assert lo <= sum(xs) / len(xs) <= hi
+
+
+def test_apart_finds_a_shared_8_gram_and_a_whole_equal_string(tmp_path):
+    intents = [{"id": "x", "phrasings": [
+        {"n": 0, "text": "Before anything else I want to peruse that document carefully today."},
+        {"n": 1, "text": "Read the file."}]}]
+    src = tmp_path / "train.jsonl"
+    src.write_text('{"a": "so before anything else i want to peruse that document"}\n{"b": ["read the file"]}\n')
+    rec = cl.apart(intents, [src])
+    assert not rec["pass"] and list(rec["hits"]) == ["x/0"]
+    assert rec["whole_string_equal"] == {"x/1": ["train.jsonl"]} and rec["phrasings_shorter_than_n"] == 1
+
+
+def test_score_arm_reads_heads_and_counts_failed_calls_as_no_pair():
+    v = lk.Vocabulary.build(approved_verbs={"read": ["read"], "examine": ["examine"]}, nouns=["log"],
+                            kinds={"file": ["file"]})
+    intents = [{"id": "i", "phrasings": [{"n": n} for n in range(4)]}]
+    rows = [{"intent": "i", "n": 0, "reply": "Read the file.", "call": {"failed": False}, "checks": None},
+            {"intent": "i", "n": 1, "reply": "Read the files.", "call": {"failed": False}, "checks": None},
+            {"intent": "i", "n": 2, "reply": "Examine the log.", "call": {"failed": False}, "checks": None},
+            {"intent": "i", "n": 3, "reply": "", "call": {"failed": True, "reason": "empty"}, "checks": None}]
+    s = cl.score_arm(rows, intents, {"approved": v, "technical": v})
+    r = s["readings"]["approved/kind"]["per_intent"]["i"]
+    assert r["modal"] == ["read file"] and r["modal_k"] == 2 and r["none_k"] == 1
+    assert s["readings"]["approved/word"]["per_intent"]["i"]["counts"] == {"read file": 2, "examine log": 1}
+    assert s["failed"] == {"empty": 1}
+
+
+def test_the_runner_imports_only_the_standard_library_and_the_grader():
+    own = {p.stem for p in (REPO / "scripts" / "grader").glob("*.py")} | {"lookup", "ste_check", "__future__"}
+    found = set()
+    for node in ast.walk(ast.parse((COLLAPSE / "collapse.py").read_text())):
+        if isinstance(node, ast.Import):
+            found |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            found.add(node.module.split(".")[0])
+    assert found - set(sys.stdlib_module_names) - own == set()
