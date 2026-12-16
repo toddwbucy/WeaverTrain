@@ -238,3 +238,17 @@ def test_the_plain_arm_is_the_base_model_without_the_ste_rules():
     assert cp.SERVER_ARM[cp.PLAIN] == cp.BASE and cp.PLAIN not in cp.GRADED
     assert "STE" not in cp.PLAIN_SYSTEM and "[[C3]]" in cp.PLAIN_SYSTEM
     assert cp.HEAD.split("# Input and output")[0] != cp.PLAIN_SYSTEM.split("# Input and output")[0]
+
+
+# ------------------------------------------------------------------ CS-MEASURE: the score-time STE check
+def test_the_ste_check_reads_the_reply_alone_and_finds_invented_placeholders():
+    lex, examples, limits = cp.checker()
+    turn = "# Task\n\nFix [[C1]] in [[C2]]. " + "The tool printed many words here. " * 40 + "[[C3]] [[C4]]"
+    reply = "I changed [[C1]] in [[C2]]. The test passes."
+    r = cp.recheck(reply, turn, lex, examples, limits)
+    assert "placeholders" not in r["ste"]["hard"] and "word_ratio" not in r["ste"]["hard"]
+    assert r["invented_placeholders"] == []
+    assert cp.recheck("I changed [[C9]].", turn, lex, examples, limits)["invented_placeholders"] == ["[[C9]]"]
+    import grader_checks as gc
+    as_run = gc.ste(reply, turn, lex, examples, limits)
+    assert "placeholders" in as_run["hard"]

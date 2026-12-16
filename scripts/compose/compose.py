@@ -609,7 +609,36 @@ def spread(xs: list[float]) -> dict:
     return {"median": statistics.median(xs), "min": min(xs), "max": max(xs)} if xs else {}
 
 
+PLACEHOLDER = re.compile(r"\[\[C\d+\]\]")
+
+
+def recheck(reply: str, masked_turn: str, lex, examples, limits) -> dict:
+    """CS-MEASURE: the STE check on a composed reply. The checker runs with the reply as its own
+    source, so the rules that compare a rewrite with its source cannot fire. A second check:
+    every placeholder of the reply is one of the turn's."""
+    import grader_checks as gc
+    invented = sorted(set(PLACEHOLDER.findall(reply)) - set(PLACEHOLDER.findall(masked_turn)))
+    return {"ste": gc.ste(reply, reply, lex, examples, limits), "invented_placeholders": invented}
+
+
+def rechecked(out: Path) -> dict[str, dict[str, dict]]:
+    """Every arm's answers, each with its score-time check (None for a failed call)."""
+    lex, examples, limits = checker()
+    turn = {t["row_id"]: t["masked"] for t in read_jsonl(out / "turns.jsonl")}
+    ans = {arm: answers(out, arm) for arm in ARMS}
+    for arm in ARMS:
+        for rid, a in ans[arm].items():
+            a["recheck"] = None if a["call"]["failed"] else recheck(a["reply"], turn[rid], lex, examples, limits)
+    return ans
+
+
 def ste_ok(a: dict) -> bool:
+    """The score-time STE check (CS-MEASURE)."""
+    return bool(a["recheck"]) and a["recheck"]["ste"]["ok"]
+
+
+def ste_ok_as_run(a: dict) -> bool:
+    """The check as first run, against the whole turn as a rewrite source: the flawed first reading."""
     return bool(a["checks"]) and a["checks"]["ste"]["ok"]
 
 
@@ -642,7 +671,7 @@ def score(out: Path) -> dict:
     res = {"at": cl.now(), "build": json.loads((out / "build.json").read_text()),
            "turns": json.loads((out / "turns.json").read_text()), "arms": {}, "content": {}, "controls": {},
            "points_faults": dict(pfaults)}
-    ans = {arm: answers(out, arm) for arm in ARMS}
+    ans = rechecked(out)
     by = kinds(rows)
     for arm in ARMS:
         meta = json.loads((out / "arms" / f"{arm}.meta.json").read_text())
@@ -680,6 +709,11 @@ def score_set(xs: list[dict], vocab) -> dict:
     sents = [s for a in xs for s in sentences(a["reply"])]
     sent_nopair = sum(1 for s in sents if not lk.pairs(s, vocab))
     return {"n": len(xs), "ste_pass": share_ci(sum(ste_ok(a) for a in xs), len(xs)),
+            "ste_pass_as_run": share_ci(sum(ste_ok_as_run(a) for a in xs), len(xs)),
+            "ste_hard": dict(Counter(k for a in xs if a["recheck"] for k in a["recheck"]["ste"]["hard"])),
+            "invented_placeholders": share_ci(sum(bool(a["recheck"] and a["recheck"]["invented_placeholders"])
+                                                  for a in xs), len(xs)),
+            "budget_hits": share_ci(sum(c.get("reason") == "stop_limit" for c in calls), len(xs)),
             "failed": dict(Counter(c.get("reason") for c in calls if c.get("failed"))),
             "truncated": sum(bool(c.get("truncated")) for c in calls),
             "no_pair_answers": share_ci(nopair, len(xs)), "no_pair_sentences": share_ci(sent_nopair, len(sents)),
@@ -703,7 +737,8 @@ def handcheck(out: Path, csv_path: Path, key_path: Path) -> int:
     turns_by = {t["row_id"]: t for t in read_jsonl(out / "turns.jsonl")}
     points = {r["row_id"]: r["points"] for p in sorted((out / "grade").glob("points-*.jsonl")) for r in read_jsonl(p)}
     grades = {r["job"]: r for p in sorted((out / "grade").glob("verdicts-*.jsonl")) for r in read_jsonl(p)}
-    base, e4, plain = answers(out, BASE), answers(out, ADAPTED), answers(out, PLAIN)
+    ans = rechecked(out)
+    base, e4, plain = ans[BASE], ans[ADAPTED], ans[PLAIN]
     out_rows, key = [], []
     for rid in sorted(r for r in rows if rows[r]["subset"]):
         t = turns_by[rid]
@@ -747,13 +782,26 @@ def fmt_diff(c: dict) -> str:
 
 def markdown(res: dict) -> str:
     L = ["This is a feasibility check of the adapter, not a measure of the agent.", "",
-         "| Arm | Kind | n | STE pass | No-pair answers | Words median | Tokens median | Truncated | "
-         "Wall s median |", "|---|---|---|---|---|---|---|---|---|"]
+         "| Arm | Kind | n | STE pass | Invented placeholders | Reply budget hit | No-pair answers | "
+         "Words median | Tokens median | Wall s median |", "|---|---|---|---|---|---|---|---|---|---|"]
     for arm, a in res["arms"].items():
         for kind, s in a["kinds"].items():
-            L.append(f"| {arm} | {kind} | {s['n']} | {fmt_share(s['ste_pass'])} | {fmt_share(s['no_pair_answers'])} | "
-                     f"{s['length']['words'].get('median', '-')} | {s['length']['tokens'].get('median', '-')} | "
-                     f"{s['truncated']} | {s['timing']['wall_seconds'].get('median', '-')} |")
+            L.append(f"| {arm} | {kind} | {s['n']} | {fmt_share(s['ste_pass'])} | "
+                     f"{fmt_share(s['invented_placeholders'])} | {fmt_share(s['budget_hits'])} | "
+                     f"{fmt_share(s['no_pair_answers'])} | {s['length']['words'].get('median', '-')} | "
+                     f"{s['length']['tokens'].get('median', '-')} | {s['timing']['wall_seconds'].get('median', '-')} |")
+    L += ["", "STE pass is the score-time check: the checker's rules on the reply alone. A reply that hit "
+          "the reply budget is a failed call and does not pass.", "",
+          "| STE hard rule failed (score-time check) | " + " | ".join(res["arms"]) + " |",
+          "|---|" + "---|" * len(res["arms"])]
+    rules = sorted({k for a in res["arms"].values() for k in a["kinds"]["all"]["ste_hard"]})
+    for k in rules:
+        L.append(f"| {k} | " + " | ".join(str(a["kinds"]["all"]["ste_hard"].get(k, 0))
+                                         for a in res["arms"].values()) + " |")
+    L += ["", "| Flawed first reading: the check as run, against the whole turn as a rewrite source | "
+          "STE pass |", "|---|---|"]
+    for arm, a in res["arms"].items():
+        L.append(f"| {arm} | {fmt_share(a['kinds']['all']['ste_pass_as_run'])} |")
     L += ["", "| Content kept (against the base-plain reply's key points) | Kind | Mean stated | Contradicted | "
           "Faults |", "|---|---|---|---|---|"]
     for arm, kk in res["content"].items():
@@ -794,7 +842,7 @@ def page(res: dict, out: Path) -> str:
             body.append("<tr>" + "".join(f"<{tag}>{e(c)}</{tag}>" for c in cells) + "</tr>")
         body.append("</table>")
     rows = {r["row_id"]: r for r in read_jsonl(out / "rows.jsonl")}
-    ans = {arm: answers(out, arm) for arm in ARMS}
+    ans = rechecked(out)
     body.append("<h2>Rows</h2>")
     for rid, r in rows.items():
         body.append(f"<details><summary>{e(rid)} ({e(r['kind'])}{', hand-check' if r['subset'] else ''})</summary>"

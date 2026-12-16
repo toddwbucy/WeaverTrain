@@ -71,7 +71,16 @@ They run once, as every row does.
 
 **CS-MEASURE.** Per arm and kind (all, finals, narrations), with 95% intervals (Wilson for shares, bootstrap over
 rows with seed 112 for means), and paired differences over rows:
-- **STE check:** the grader's check 1 on the answer.
+- **STE check:** the STE checker's rules on the reply alone: the grader's check 1 run with
+  the reply as its own source, at score time. A second check: every placeholder in the reply
+  is one of its turn's (none invented).
+  - Amendment after the epoch 4 arm: the runner first ran check 1 with the whole turn as the
+    source. That check was built for a rewrite, so its rules that compare the output with
+    its source (every placeholder present, word ratio, new markup) fail every composed reply.
+    That first reading is kept in the arm files untouched and reported once, as flawed. It
+    is not the measure.
+- **Reply budget hits:** a call that stops at the 1,536-token budget is a failed call. It has
+  no checks and no content score. The hits are reported per arm as their own row.
 - **Content kept:** see CS-GRADE (the base and epoch 4 replies, against the base-plain reply).
 - **Paired:** STE pass and content kept, epoch 4 minus base (what the adapter adds), and
   content kept, base minus base-plain against its own points (what the STE rules alone cost).
