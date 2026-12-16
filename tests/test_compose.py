@@ -221,14 +221,20 @@ def test_the_turns_are_english_one_per_row(tmp_path):
     assert t[0]["user"].endswith(cp.KIND_LINE["final"]) and t[5]["user"].endswith(cp.KIND_LINE["narration"])
 
 
-def test_the_content_grade_takes_its_points_from_the_base_reply(tmp_path):
+def test_the_content_grade_takes_its_points_from_the_base_plain_reply(tmp_path):
     fixture(tmp_path)
     jobs = {j["job"]: j for j in cp.grade_jobs(tmp_path)}
-    assert len(jobs) == 18
-    assert jobs["kept/r0"]["text"] == f"{cp.ADAPTED} r0" and jobs["kept/r0"]["points_of"] == "r0"
-    assert jobs["reference/r0"]["text"] == "base r0" and jobs["reference/r0"]["points_of"] == "r0"
-    assert jobs["kept/r5"]["usable"] is False
-    for rid in ("r0", "r1", "r2"):
-        j = jobs[f"shuffled/{rid}"]
-        assert j["points_of"] != rid and j["points_of"] in ("r0", "r1", "r2")
-        assert j["text"] == f"{cp.ADAPTED} {rid}"
+    assert len(jobs) == 6 * 5
+    for arm in cp.GRADED:
+        assert jobs[f"kept/{arm}/r0"]["text"] == f"{arm} r0" and jobs[f"kept/{arm}/r0"]["points_of"] == "r0"
+        for rid in ("r0", "r1", "r2"):
+            j = jobs[f"shuffled/{arm}/{rid}"]
+            assert j["points_of"] != rid and j["points_of"] in ("r0", "r1", "r2") and j["text"] == f"{arm} {rid}"
+    assert jobs["reference/r0"]["text"] == f"{cp.PLAIN} r0" and jobs["reference/r0"]["points_of"] == "r0"
+    assert jobs[f"kept/{cp.ADAPTED}/r5"]["usable"] is False and jobs[f"kept/{cp.BASE}/r5"]["usable"] is True
+
+
+def test_the_plain_arm_is_the_base_model_without_the_ste_rules():
+    assert cp.SERVER_ARM[cp.PLAIN] == cp.BASE and cp.PLAIN not in cp.GRADED
+    assert "STE" not in cp.PLAIN_SYSTEM and "[[C3]]" in cp.PLAIN_SYSTEM
+    assert cp.HEAD.split("# Input and output")[0] != cp.PLAIN_SYSTEM.split("# Input and output")[0]

@@ -52,8 +52,10 @@ VERDICTS_BUDGET = 128
 MAX_POINTS = 5
 SHUFFLED_UNDER = 0.20     # CS-GRADE controls, fixed in the brief before the run
 REFERENCE_OVER = 0.80
-BASE, ADAPTED = "base", "granite-s81-a-epoch-4"
-ARMS = [BASE, ADAPTED]
+BASE, ADAPTED, PLAIN = "base", "granite-s81-a-epoch-4", "base-plain"
+ARMS = [BASE, ADAPTED, PLAIN]
+GRADED = [BASE, ADAPTED]          # graded against the base-plain reply's key points (CS-GRADE)
+SERVER_ARM = {PLAIN: BASE}        # base-plain is the base model with the plain prompt
 VERDICTS = ("stated", "not stated", "contradicted")
 
 # CS-PROMPT: our own head; the rule sections come from the pinned folded to_ste prompt.
@@ -70,6 +72,19 @@ Write only that message, in STE. Do not write the markers, a preface, or a note 
 Do not call a tool and do not write code. To refer to code, a command, a file path or program \
 output, use its placeholder from the record, such as [[C3]]. The rules below were written for a \
 rewrite. Apply them to the message that you write."""
+
+# CS-PROMPT: the base-plain arm's prompt, the head without STE (our own text).
+PLAIN_SYSTEM = """You are a software engineering agent.
+
+# Input and output
+
+The user message holds the record of your work on a task, between the lines <<<TURN and TURN>>>: \
+the task, then your latest messages and the output of your tools. The line after TURN>>> says \
+which message to write.
+
+Write only that message. Do not write the markers or a preface. Do not call a tool and do not \
+write code. To refer to code, a command, a file path or program output, use its placeholder from \
+the record, such as [[C3]]."""
 
 RULES_FROM = "# Placeholders and technical names"
 RULES_TO = "# Worked examples"
@@ -369,7 +384,7 @@ def job_meta(cfg: dict, v: dict, bus: str, what: str) -> dict:
             "started_at": cl.now()}
 
 
-def serve(h: dict, arm: str, bus: str, out: Path, name: str, work) -> dict:
+def serve(h: dict, arm: str, bus: str, out: Path, name: str, work, extra: dict | None = None) -> dict:
     """One server on one card, one job; WORK(srv, cfg, v) does the calls."""
     import grader
     import grader_server as gs
@@ -377,7 +392,7 @@ def serve(h: dict, arm: str, bus: str, out: Path, name: str, work) -> dict:
     v = cl.verify_arm(cfg, h, arm)
     meta_path, log = out / f"{name}.meta.json", out / f"{name}.server.log"
     require(not meta_path.exists(), f"{name} has a record in {out}")
-    meta = job_meta(cfg, v, bus, name)
+    meta = job_meta(cfg, v, bus, name) | (extra or {})
     t0 = time.time()
     with gs.Server(cfg, grader.server_binary(cfg), v["base"], v["lora"], bus, log, False) as srv:
         meta["server"] = srv.start_facts
@@ -419,6 +434,8 @@ def run(h: dict, out: Path, arm: str, bus: str) -> dict:
     system = (out / "compose-system.txt").read_text(encoding="utf-8")
     b = json.loads((out / "build.json").read_text())
     require(grader.sha256_text(system) == b["compose_system"], "CS-PROMPT: the compose prompt changed after build")
+    if arm == PLAIN:
+        system = PLAIN_SYSTEM
     t = json.loads((out / "turns.json").read_text())
     require(cl.sha256_file(out / "turns.jsonl") == t["turns_sha256"], "the turns changed after they were made")
     recs = read_jsonl(out / "turns.jsonl")
@@ -439,7 +456,8 @@ def run(h: dict, out: Path, arm: str, bus: str) -> dict:
                 f.flush()
                 c += 1
         return c
-    return serve(h, arm, bus, out / "arms", arm, work)
+    return serve(h, SERVER_ARM.get(arm, arm), bus, out / "arms", arm, work,
+                 {"arm": arm, "system_sha256": grader.sha256_text(system)})
 
 
 # ------------------------------------------------------------------ grade (the base)
@@ -482,19 +500,26 @@ def usable(a: dict) -> bool:
 
 
 def grade_jobs(out: Path) -> list[dict]:
-    """CS-GRADE: every verdict call. The key points are the base reply's own."""
+    """CS-GRADE: every verdict call. The key points are the base-plain reply's own."""
     rows = {r["row_id"]: r for r in read_jsonl(out / "rows.jsonl")}
-    base, e4 = answers(out, BASE), answers(out, ADAPTED)
+    ans = {arm: answers(out, arm) for arm in ARMS}
     jobs = []
+    for arm in GRADED:
+        for rid in rows:
+            a = ans[arm][rid]
+            jobs.append({"job": f"kept/{arm}/{rid}", "type": "kept", "arm": arm, "row_id": rid, "points_of": rid,
+                         "text": a["answer"], "usable": usable(a)})
     for rid in rows:
-        jobs.append({"job": f"kept/{rid}", "type": "kept", "row_id": rid, "points_of": rid,
-                     "text": e4[rid]["answer"], "usable": usable(e4[rid])})
-        jobs.append({"job": f"reference/{rid}", "type": "reference", "row_id": rid, "points_of": rid,
-                     "text": base[rid]["answer"], "usable": usable(base[rid])})
+        a = ans[PLAIN][rid]
+        jobs.append({"job": f"reference/{rid}", "type": "reference", "arm": PLAIN, "row_id": rid, "points_of": rid,
+                     "text": a["answer"], "usable": usable(a)})
     for kind in ("final", "narration"):
-        for rid, other in derangement([i for i, r in rows.items() if r["kind"] == kind]).items():
-            jobs.append({"job": f"shuffled/{rid}", "type": "shuffled", "row_id": rid, "points_of": other,
-                         "text": e4[rid]["answer"], "usable": usable(e4[rid])})
+        d = derangement([i for i, r in rows.items() if r["kind"] == kind])
+        for arm in GRADED:
+            for rid, other in d.items():
+                a = ans[arm][rid]
+                jobs.append({"job": f"shuffled/{arm}/{rid}", "type": "shuffled", "arm": arm, "row_id": rid,
+                             "points_of": other, "text": a["answer"], "usable": usable(a)})
     return jobs
 
 
@@ -505,9 +530,9 @@ def grade(h: dict, out: Path, phase: str, bus: str, part: str) -> dict:
     name = f"{phase}-{k}of{n}"
     rows = read_jsonl(out / "rows.jsonl")
     if phase == "points":
-        base = answers(out, BASE)
-        require(len(base) == len(rows), "grade: the base arm is not complete")
-        todo = [base[r["row_id"]] for i, r in enumerate(rows) if i % n == k]
+        plain = answers(out, PLAIN)
+        require(len(plain) == len(rows), "grade: the base-plain arm is not complete")
+        todo = [plain[r["row_id"]] for i, r in enumerate(rows) if i % n == k]
 
         def work(srv, cfg, v):
             c = 0
@@ -515,7 +540,7 @@ def grade(h: dict, out: Path, phase: str, bus: str, part: str) -> dict:
                 for a in todo:
                     if not usable(a):
                         f.write(json.dumps({"row_id": a["row_id"], "raw": None, "points": [], "call": None,
-                                            "fault": "no base reply"}) + "\n")
+                                            "fault": "no base-plain reply"}) + "\n")
                     else:
                         res = srv.call(POINTS_SYSTEM, "<<<MESSAGE\n" + a["answer"] + "\nMESSAGE>>>", POINTS_BUDGET)
                         text = res.pop("text", "")
@@ -539,7 +564,7 @@ def grade(h: dict, out: Path, phase: str, bus: str, part: str) -> dict:
         with open(g / f"{name}.jsonl", "x", encoding="utf-8") as f:
             for j in todo:
                 pts = points[j["points_of"]]
-                rec = {kk: j[kk] for kk in ("job", "type", "row_id", "points_of")}
+                rec = {kk: j[kk] for kk in ("job", "type", "arm", "row_id", "points_of")}
                 if not pts or not j["usable"]:
                     rec.update({"verdicts": None, "fault": "no points" if not pts else "no reply", "call": None})
                 else:
@@ -593,8 +618,12 @@ def kinds(rows: dict) -> dict[str, list[str]]:
             for kind in ("all", "final", "narration")}
 
 
-def content(grades: dict, typ: str, ids: list[str]) -> dict:
-    gs_ = [grades[f"{typ}/{rid}"] for rid in ids]
+def shares(grades: dict, prefix: str, ids: list[str]) -> list[float]:
+    return [stated_share(grades[f"{prefix}/{rid}"]["verdicts"]) for rid in ids]
+
+
+def content(grades: dict, prefix: str, ids: list[str]) -> dict:
+    gs_ = [grades[f"{prefix}/{rid}"] for rid in ids]
     return mean_ci([stated_share(g["verdicts"]) for g in gs_]) | {
         "contradicted": share_ci(sum(bool(g["verdicts"]) and "contradicted" in g["verdicts"] for g in gs_), len(gs_)),
         "faults": dict(Counter(g["fault"] for g in gs_ if g["fault"]))}
@@ -622,16 +651,25 @@ def score(out: Path) -> dict:
                             | {"commit": meta["code"]["commit"]},
                             "kinds": {kind: score_set([ans[arm][rid] for rid in ids], vocab)
                                       for kind, ids in by.items()}}
-    for kind, ids in by.items():
-        res["content"][kind] = content(grades, "kept", ids)
-    res["controls"]["shuffled"] = content(grades, "shuffled", by["all"]) | {"bar": f"under {SHUFFLED_UNDER}"}
+    for arm in GRADED:
+        res["content"][arm] = {kind: content(grades, f"kept/{arm}", ids) for kind, ids in by.items()}
+        res["controls"][f"shuffled/{arm}"] = content(grades, f"shuffled/{arm}", by["all"]) | {
+            "bar": f"under {SHUFFLED_UNDER}"}
     res["controls"]["reference"] = content(grades, "reference", by["all"]) | {"bar": f"over {REFERENCE_OVER}"}
-    res["grade_usable"] = (res["controls"]["shuffled"]["mean"] < SHUFFLED_UNDER
+    res["grade_usable"] = (all(res["controls"][f"shuffled/{a}"]["mean"] < SHUFFLED_UNDER for a in GRADED)
                            and res["controls"]["reference"]["mean"] > REFERENCE_OVER)
-    res["paired"] = {kind: {"n": len(ids), "ste_pass": cl.paired([float(ste_ok(ans[BASE][r])) for r in ids],
-                                                                 [float(ste_ok(ans[ADAPTED][r])) for r in ids],
-                                                                 seed=SEED, b=BOOT)}
-                     for kind, ids in by.items()}
+    res["paired"] = {}
+    for kind, ids in by.items():
+        res["paired"][kind] = {
+            "n": len(ids),
+            # what the adapter adds: epoch 4 minus base, both under the STE prompt
+            "ste_pass": cl.paired([float(ste_ok(ans[BASE][r])) for r in ids],
+                                  [float(ste_ok(ans[ADAPTED][r])) for r in ids], seed=SEED, b=BOOT),
+            "content_kept": cl.paired(shares(grades, f"kept/{BASE}", ids), shares(grades, f"kept/{ADAPTED}", ids),
+                                      seed=SEED, b=BOOT),
+            # what the STE rules alone cost: the base STE reply minus base-plain against its own points
+            "rules_cost": cl.paired(shares(grades, "reference", ids), shares(grades, f"kept/{BASE}", ids),
+                                    seed=SEED, b=BOOT)}
     return res
 
 
@@ -658,27 +696,30 @@ def item_id(secret: bytes, row_id: str) -> str:
 
 
 def handcheck(out: Path, csv_path: Path, key_path: Path) -> int:
-    """CS-HANDCHECK: the 20 subset rows, the base reply and the epoch 4 reply side by side."""
+    """CS-HANDCHECK: the 20 subset rows, the three replies side by side."""
     secret = os.environ.get("WEAVER_TRAIN_GRADER_ITEM_SECRET", "")
     require(len(secret) >= 32, "CS-HANDCHECK: WEAVER_TRAIN_GRADER_ITEM_SECRET is not set")
     rows = {r["row_id"]: r for r in read_jsonl(out / "rows.jsonl")}
     turns_by = {t["row_id"]: t for t in read_jsonl(out / "turns.jsonl")}
     points = {r["row_id"]: r["points"] for p in sorted((out / "grade").glob("points-*.jsonl")) for r in read_jsonl(p)}
     grades = {r["job"]: r for p in sorted((out / "grade").glob("verdicts-*.jsonl")) for r in read_jsonl(p)}
-    base, e4 = answers(out, BASE), answers(out, ADAPTED)
+    base, e4, plain = answers(out, BASE), answers(out, ADAPTED), answers(out, PLAIN)
     out_rows, key = [], []
     for rid in sorted(r for r in rows if rows[r]["subset"]):
         t = turns_by[rid]
         task = unmask(t["masked"].split("\n\n# Work so far")[0].removeprefix("# Task\n\n"), t["codes"])
-        g = grades[f"kept/{rid}"]
+        gb, ge = grades[f"kept/{BASE}/{rid}"], grades[f"kept/{ADAPTED}/{rid}"]
         iid = item_id(secret.encode("utf-8"), rid)
         out_rows.append({"item_id": iid, "kind": rows[rid]["kind"], "task": task,
-                         "base_reply": base[rid]["answer"], "epoch4_reply": e4[rid]["answer"],
+                         "base_plain_reply": plain[rid]["answer"],
+                         "base_ste_reply": base[rid]["answer"], "epoch4_reply": e4[rid]["answer"],
                          "base_ste_check": "pass" if ste_ok(base[rid]) else "fail",
                          "epoch4_ste_check": "pass" if ste_ok(e4[rid]) else "fail",
-                         "key_points_of_base_reply": "\n".join(f"{i}. {p}" for i, p in enumerate(points[rid], 1)),
-                         "grader_verdicts_epoch4": "\n".join(g["verdicts"] or [g["fault"] or ""]),
-                         "content_kept": "", "epoch4_ste_i_would_accept": "", "note": ""})
+                         "key_points_of_base_plain_reply": "\n".join(f"{i}. {p}"
+                                                                     for i, p in enumerate(points[rid], 1)),
+                         "grader_verdicts_base_ste": "\n".join(gb["verdicts"] or [gb["fault"] or ""]),
+                         "grader_verdicts_epoch4": "\n".join(ge["verdicts"] or [ge["fault"] or ""]),
+                         "epoch4_content_kept": "", "epoch4_ste_i_would_accept": "", "note": ""})
         key.append({"item_id": iid, "row_id": rid})
     out_rows.sort(key=lambda r: r["item_id"])
     with open(csv_path, "x", newline="", encoding="utf-8") as f:
@@ -713,13 +754,16 @@ def markdown(res: dict) -> str:
             L.append(f"| {arm} | {kind} | {s['n']} | {fmt_share(s['ste_pass'])} | {fmt_share(s['no_pair_answers'])} | "
                      f"{s['length']['words'].get('median', '-')} | {s['length']['tokens'].get('median', '-')} | "
                      f"{s['truncated']} | {s['timing']['wall_seconds'].get('median', '-')} |")
-    L += ["", "| Epoch 4 minus base | n | STE pass (points) |", "|---|---|---|"]
+    L += ["", "| Content kept (against the base-plain reply's key points) | Kind | Mean stated | Contradicted | "
+          "Faults |", "|---|---|---|---|---|"]
+    for arm, kk in res["content"].items():
+        for kind, c in kk.items():
+            L.append(f"| {arm} | {kind} | {fmt_mean(c)} | {fmt_share(c['contradicted'])} | {c['faults'] or '-'} |")
+    L += ["", "| Paired over rows (points) | n | STE pass, epoch 4 minus base | Content kept, epoch 4 minus base | "
+          "Content kept, base STE minus base-plain |", "|---|---|---|---|---|"]
     for kind, p in res["paired"].items():
-        L.append(f"| {kind} | {p['n']} | {fmt_diff(p['ste_pass'])} |")
-    L += ["", "| Content kept (epoch 4 reply against the base reply's key points) | Mean stated | Contradicted | "
-          "Faults |", "|---|---|---|---|"]
-    for kind, c in res["content"].items():
-        L.append(f"| {kind} | {fmt_mean(c)} | {fmt_share(c['contradicted'])} | {c['faults'] or '-'} |")
+        L.append(f"| {kind} | {p['n']} | {fmt_diff(p['ste_pass'])} | {fmt_diff(p['content_kept'])} | "
+                 f"{fmt_diff(p['rules_cost'])} |")
     L += ["", "| Control | Mean stated | Contradicted | Faults | Bar |", "|---|---|---|---|---|"]
     for k, c in res["controls"].items():
         L.append(f"| {k} | {fmt_mean(c)} | {fmt_share(c['contradicted'])} | {c['faults'] or '-'} | {c['bar']} |")
