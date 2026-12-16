@@ -426,8 +426,9 @@ def translate(h: dict, out: Path, bus: str, part: str) -> dict:
 
 
 # ------------------------------------------------------------------ turns (CPU)
-def task_gate(t: dict) -> str | None:
-    """CS-TRANSLATE: why a task keeps its English, or None when the STE text is used."""
+def keep_english(t: dict) -> str | None:
+    """CS-TRANSLATE, CS-SUBSET: why a translated item keeps its English, or None when its
+    STE text is used."""
     if not t["ste"]:
         return "call failed"
     if not t["checks"]["placeholders"]["ok"]:
@@ -447,7 +448,7 @@ def turns(out: Path) -> dict:
     recs, kept_english = [], []
     for r in rows:
         t = tr[f"{r['row_id']}/task"]
-        why = task_gate(t)
+        why = keep_english(t)
         task = r["window"]["task"] if why else t["ste"]
         if why:
             kept_english.append({"item": t["item"], "reason": why})
@@ -460,10 +461,11 @@ def turns(out: Path) -> dict:
                     for p in kk["parts"]:
                         if p["type"] == "prose":
                             x = tr[f"{r['row_id']}/{p['key']}"]
-                            if x["ste"]:
-                                sub[p["key"]] = x["ste"]
+                            why = keep_english(x)
+                            if why:
+                                kept_english.append({"item": x["item"], "reason": why})
                             else:
-                                kept_english.append({"item": x["item"], "reason": "call failed"})
+                                sub[p["key"]] = x["ste"]
             masked, codes = mask(turn_text(r["window"], task, sub))
             recs.append({"row_id": r["row_id"], "kind": r["kind"], "cond": cond, "masked": masked, "codes": codes,
                          "user": user_message(masked, r["kind"])})

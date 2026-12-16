@@ -202,6 +202,25 @@ def test_a_task_keeps_its_english_when_its_call_or_placeholder_check_fails():
     ok = {"ste": "Find the bug.", "checks": {"placeholders": {"ok": True}}}
     lost = {"ste": "Find the bug.", "checks": {"placeholders": {"ok": False}}}
     failed = {"ste": None, "checks": None}
-    assert cp.task_gate(ok) is None
-    assert cp.task_gate(lost) == "placeholder check failed"
-    assert cp.task_gate(failed) == "call failed"
+    assert cp.keep_english(ok) is None
+    assert cp.keep_english(lost) == "placeholder check failed"
+    assert cp.keep_english(failed) == "call failed"
+
+
+def test_subset_prose_that_fails_its_placeholder_check_stays_english(tmp_path):
+    w = {"task": "Fix it.", "dropped": 0,
+         "kept": [{"role": "assistant", "parts": [{"type": "prose", "key": "m1/content", "text": "I look at A."},
+                                                  {"type": "prose", "key": "m2/content", "text": "I look at B."}]}]}
+    rows = [{"row_id": "r1", "kind": "final", "subset": True, "window": w}]
+    good = {"checks": {"placeholders": {"ok": True}}}
+    bad = {"checks": {"placeholders": {"ok": False}}}
+    tr = [{"item": "r1/task", "ste": "Fix it.", **good},
+          {"item": "r1/m1/content", "ste": "STE-ONE", **good},
+          {"item": "r1/m2/content", "ste": "STE-TWO", **bad}]
+    cp.write_jsonl(tmp_path / "rows.jsonl", rows)
+    cp.write_jsonl(tmp_path / "items.jsonl", [{"item": x["item"]} for x in tr])
+    cp.write_jsonl(tmp_path / "translate-0of1.jsonl", tr)
+    rec = cp.turns(tmp_path)
+    ste = [json.loads(ln) for ln in open(tmp_path / "turns.jsonl") if '"context-ste"' in ln][0]
+    assert "STE-ONE" in ste["masked"] and "STE-TWO" not in ste["masked"] and "I look at B." in ste["masked"]
+    assert rec["kept_english"] == [{"item": "r1/m2/content", "reason": "placeholder check failed"}]

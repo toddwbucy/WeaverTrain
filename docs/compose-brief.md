@@ -53,7 +53,9 @@ It compares the base model with the base model plus the epoch 4 adapter.
   task translations failed the check: a task lost a median 57% of its masked code names,
   and 69 of 100 lost more than 25%. Task length is median 1,143 tokens. The damaged
   translations are kept on the machine as their own finding. The subset prose kept its
-  code names (262 of 263 message texts, 16 of 17 notes), and it is used as planned.
+  code names (262 of 263 message texts, 16 of 17 notes). The same gate covers it: a
+  message text or note whose translation fails the placeholder check keeps its English,
+  recorded with the reason.
 
 **CS-SUBSET.** The agent's earlier messages stay in English for all 100 rows (a limit). A
 subset of 20 rows (10 finals, 10 narrations, seed 112) runs a second time, both arms, with
