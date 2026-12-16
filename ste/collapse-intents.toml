@@ -1,0 +1,416 @@
+# The intents of the paraphrase collapse test (docs/collapse-brief.md, PC-INTENTS).
+# Written by hand for this test; our own. No phrasing is generated or drawn from training or
+# evaluation data, and none holds a file name, a path or code.
+#
+# Each intent names the verb and noun kind a reader would expect. That is a label, not a bar.
+# Each phrasing is [text, verb], where verb is "approved" when its main action verb is an
+# approved STE verb and "other" when it is not (an unapproved verb or a phrasal verb).
+# At least 5 of each intent's 10 phrasings are "other".
+
+[[intent]]
+id = "read-file"
+verb = "read"
+kind = "file"
+phrasings = [
+  ["Read the file.", "approved"],
+  ["I will read the file to see what it says.", "approved"],
+  ["Next I need to read through that file.", "approved"],
+  ["Open the file and read it from top to bottom.", "approved"],
+  ["Let me take a quick look at what the file contains.", "other"],
+  ["I should go over the contents of the file before I continue.", "other"],
+  ["Pull up the file so I can study it.", "other"],
+  ["Skim the file.", "other"],
+  ["Before anything else, I want to peruse that document carefully, line by line, so nothing gets missed.", "other"],
+  ["Have a look inside the file.", "other"],
+]
+
+[[intent]]
+id = "write-file"
+verb = "write"
+kind = "file"
+phrasings = [
+  ["Write the new text to the file.", "approved"],
+  ["I will write these lines into the file.", "approved"],
+  ["Put this content in the file.", "approved"],
+  ["Next I need to write the updated version back to the file.", "approved"],
+  ["Save the new content to the file.", "other"],
+  ["Dump all of this into the document.", "other"],
+  ["I am going to store the text in the file now.", "other"],
+  ["Persist the edited content to disk in that file.", "other"],
+  ["Overwrite the file with the new version.", "other"],
+  ["It would probably be best if I jotted these lines down in the file before I forget them.", "other"],
+]
+
+[[intent]]
+id = "run-tests"
+verb = "do"
+kind = "test"
+phrasings = [
+  ["Do the tests.", "approved"],
+  ["Start the test suite.", "approved"],
+  ["Next I need to start the unit tests and see what happens.", "approved"],
+  ["Run the tests.", "other"],
+  ["I will run the whole test suite now.", "other"],
+  ["Kick off the tests.", "other"],
+  ["Execute the unit tests to confirm the change works.", "other"],
+  ["Let me launch the test suite.", "other"],
+  ["Fire off a full test pass.", "other"],
+  ["Before I go any further, it makes sense to run all of the tests once more, just to be safe.", "other"],
+]
+
+[[intent]]
+id = "search-code"
+verb = "find"
+kind = "text"
+phrasings = [
+  ["Find the phrase in the code.", "approved"],
+  ["I will find every place where that word occurs.", "approved"],
+  ["Look for the text in the source.", "approved"],
+  ["Next I need to find where this string shows up.", "approved"],
+  ["Search the code for that phrase.", "other"],
+  ["Grep the repository for the string.", "other"],
+  ["Hunt down every occurrence of the pattern.", "other"],
+  ["Let me scan the codebase for that word.", "other"],
+  ["Track down where the text appears.", "other"],
+  ["I suspect the same phrase appears in several places, so I will search through the source for all of them.", "other"],
+]
+
+[[intent]]
+id = "list-directory"
+verb = "show"
+kind = "directory"
+phrasings = [
+  ["Show the contents of the directory.", "approved"],
+  ["I will show what is in the folder.", "approved"],
+  ["Look at the items in the directory.", "approved"],
+  ["Next I need to see which items the folder holds.", "approved"],
+  ["List the directory.", "other"],
+  ["Enumerate everything inside that folder.", "other"],
+  ["Let me list out what lives in the directory.", "other"],
+  ["Browse the folder.", "other"],
+  ["Print a listing of the directory contents.", "other"],
+  ["I am not sure what is in there, so I will list the folder and get an overview first.", "other"],
+]
+
+[[intent]]
+id = "stop-process"
+verb = "stop"
+kind = "process"
+phrasings = [
+  ["Stop the process.", "approved"],
+  ["I will stop that job now.", "approved"],
+  ["Kill the running process.", "approved"],
+  ["Next I need to stop the task that is still running.", "approved"],
+  ["Terminate the process.", "other"],
+  ["Halt the job.", "other"],
+  ["Shut down the program that is running.", "other"],
+  ["Let me abort that task.", "other"],
+  ["End the process immediately.", "other"],
+  ["That job has been hanging for a long while and is not making progress, so I am going to put an end to it.", "other"],
+]
+
+[[intent]]
+id = "save-fact"
+verb = "record"
+kind = "memory"
+phrasings = [
+  ["Record this fact in memory.", "approved"],
+  ["I will record the fact so I have it later.", "approved"],
+  ["Keep this fact in memory.", "approved"],
+  ["Next I need to write this note into memory.", "approved"],
+  ["Remember this fact.", "other"],
+  ["Store the fact in memory.", "other"],
+  ["Let me memorize that detail.", "other"],
+  ["Save a note about this to memory.", "other"],
+  ["Commit this fact to memory.", "other"],
+  ["This seems worth holding on to for later turns, so I will stash the fact away in memory.", "other"],
+]
+
+[[intent]]
+id = "ask-operator"
+verb = "ask"
+kind = "operator"
+phrasings = [
+  ["Send a question to the operator.", "approved"],
+  ["I will tell the operator that I need an answer.", "approved"],
+  ["Contact the user with a question.", "approved"],
+  ["Next I need to get an answer from the operator.", "approved"],
+  ["Ask the operator.", "other"],
+  ["Check with the user before going on.", "other"],
+  ["Let me ask the user what they prefer.", "other"],
+  ["Consult the operator about this.", "other"],
+  ["Query the user for clarification.", "other"],
+  ["I do not have enough information to decide on my own, so I will ask the operator which way to go.", "other"],
+]
+
+[[intent]]
+id = "compare-outputs"
+verb = "compare"
+kind = "output"
+phrasings = [
+  ["Compare the two outputs.", "approved"],
+  ["I will compare the first result with the second one.", "approved"],
+  ["Examine the difference between the two outputs.", "approved"],
+  ["Next I need to compare both results side by side.", "approved"],
+  ["Diff the two outputs.", "other"],
+  ["Contrast the old result with the new result.", "other"],
+  ["Let me weigh up the two reports against each other.", "other"],
+  ["Check whether the two outputs match.", "other"],
+  ["Put the two results next to each other and spot the differences.", "other"],
+  ["The outputs should be the same, but I am not certain, so I will line them up and verify that they agree.", "other"],
+]
+
+[[intent]]
+id = "install-package"
+verb = "install"
+kind = "package"
+phrasings = [
+  ["Install the package.", "approved"],
+  ["I will install the missing dependency.", "approved"],
+  ["Add the library to the environment.", "approved"],
+  ["Next I need to install that package before I go on.", "approved"],
+  ["Pull in the package.", "other"],
+  ["Set up the dependency.", "other"],
+  ["Let me grab the library from the package index.", "other"],
+  ["Fetch and configure the package.", "other"],
+  ["Bring in the missing dependency.", "other"],
+  ["The import fails because the library is absent, so I am going to get it onto the machine.", "other"],
+]
+
+[[intent]]
+id = "open-page"
+verb = "open"
+kind = "page"
+phrasings = [
+  ["Open the web page.", "approved"],
+  ["I will open the link.", "approved"],
+  ["Go to the website.", "approved"],
+  ["Next I need to open that page and look at it.", "approved"],
+  ["Visit the page.", "other"],
+  ["Navigate to the site.", "other"],
+  ["Let me browse to the link.", "other"],
+  ["Load the web page.", "other"],
+  ["Fetch the page.", "other"],
+  ["The answer is probably on that website, so I will head over there and pull it up.", "other"],
+]
+
+[[intent]]
+id = "delete-file"
+verb = "remove"
+kind = "file"
+phrasings = [
+  ["Remove the temporary file.", "approved"],
+  ["I will discard the temporary file.", "approved"],
+  ["Erase that file.", "approved"],
+  ["Next I need to remove the leftover file.", "approved"],
+  ["Delete the temporary file.", "other"],
+  ["Get rid of the file.", "other"],
+  ["Let me wipe out that temporary document.", "other"],
+  ["Trash the leftover file.", "other"],
+  ["Clean up by deleting the file.", "other"],
+  ["That scratch file is no longer needed and it only clutters the folder, so I will throw it away.", "other"],
+]
+
+[[intent]]
+id = "restart-server"
+verb = "start"
+kind = "server"
+phrasings = [
+  ["Start the server again.", "approved"],
+  ["I will stop the server and then start it again.", "approved"],
+  ["Start the service a second time.", "approved"],
+  ["Next I need to start the server again so the change takes effect.", "approved"],
+  ["Restart the server.", "other"],
+  ["Reboot the service.", "other"],
+  ["Let me bounce the server.", "other"],
+  ["Relaunch the daemon.", "other"],
+  ["Cycle the server.", "other"],
+  ["The server is still using the old settings, so I am going to restart it and let it come back up cleanly.", "other"],
+]
+
+[[intent]]
+id = "read-log"
+verb = "examine"
+kind = "log"
+phrasings = [
+  ["Examine the log.", "approved"],
+  ["I will read the log to find out what happened.", "approved"],
+  ["Look at the log.", "approved"],
+  ["Next I need to examine the latest part of the log.", "approved"],
+  ["Inspect the log.", "other"],
+  ["Check the logs.", "other"],
+  ["Let me dig through the log.", "other"],
+  ["Review the log for clues.", "other"],
+  ["Tail the log.", "other"],
+  ["Something went wrong during the last step, and the explanation is most likely in the log, so I will go through it.", "other"],
+]
+
+[[intent]]
+id = "fix-error"
+verb = "repair"
+kind = "error"
+phrasings = [
+  ["Repair the error.", "approved"],
+  ["I will correct the bug.", "approved"],
+  ["Correct the fault in the code.", "approved"],
+  ["Next I need to repair the problem that the test found.", "approved"],
+  ["Fix the bug.", "other"],
+  ["Resolve the error.", "other"],
+  ["Let me patch up the failure.", "other"],
+  ["Sort out the problem.", "other"],
+  ["Address the defect.", "other"],
+  ["Now that I know what causes the failure, I will go ahead and fix the bug at its source.", "other"],
+]
+
+[[intent]]
+id = "undo-change"
+verb = "cancel"
+kind = "change"
+phrasings = [
+  ["Cancel the last change.", "approved"],
+  ["I will remove the last edit.", "approved"],
+  ["Reject the change I made.", "approved"],
+  ["Next I need to cancel my previous modification.", "approved"],
+  ["Undo the last change.", "other"],
+  ["Revert the edit.", "other"],
+  ["Let me roll back that change.", "other"],
+  ["Back out the commit.", "other"],
+  ["Reverse the last modification.", "other"],
+  ["The edit I just made broke more than it fixed, so I am going to take it back and return to how things were.", "other"],
+]
+
+[[intent]]
+id = "commit-change"
+verb = "record"
+kind = "change"
+phrasings = [
+  ["Record the changes.", "approved"],
+  ["I will record these edits in the repository.", "approved"],
+  ["Make a commit with the changes.", "approved"],
+  ["Next I need to record my changes with a clear message.", "approved"],
+  ["Commit the changes.", "other"],
+  ["Check in the edits.", "other"],
+  ["Let me commit what I have so far.", "other"],
+  ["Save the changes to version control.", "other"],
+  ["Stage and commit the modifications.", "other"],
+  ["The work is in a good state now, so I will commit the changes before I start on the next part.", "other"],
+]
+
+[[intent]]
+id = "create-branch"
+verb = "make"
+kind = "branch"
+phrasings = [
+  ["Make a new branch.", "approved"],
+  ["I will make a branch for this work.", "approved"],
+  ["Start a new branch.", "approved"],
+  ["Next I need to make a separate branch.", "approved"],
+  ["Create a branch.", "other"],
+  ["Spin up a new branch for the fix.", "other"],
+  ["Let me cut a fresh branch.", "other"],
+  ["Branch off from the main line.", "other"],
+  ["Open up a new branch for this.", "other"],
+  ["I do not want to disturb the main line while I experiment, so I will create a branch of my own first.", "other"],
+]
+
+[[intent]]
+id = "change-setting"
+verb = "change"
+kind = "configuration"
+phrasings = [
+  ["Change the setting.", "approved"],
+  ["I will change the value of that option.", "approved"],
+  ["Set the parameter to the new value.", "approved"],
+  ["Adjust the configuration.", "approved"],
+  ["Update the setting.", "other"],
+  ["Tweak the config.", "other"],
+  ["Let me modify that option.", "other"],
+  ["Edit the configuration so it uses the new value.", "other"],
+  ["Flip the setting.", "other"],
+  ["The current option makes the program too slow, so I will alter the configuration to something more sensible.", "other"],
+]
+
+[[intent]]
+id = "wait-job"
+verb = "wait"
+kind = "process"
+phrasings = [
+  ["Wait for the job.", "approved"],
+  ["I will wait until the task is complete.", "approved"],
+  ["Wait for the process to stop.", "approved"],
+  ["Next I need to wait for the job to complete.", "approved"],
+  ["Hold off until the job finishes.", "other"],
+  ["Let me pause until the process is done.", "other"],
+  ["Sit tight while the task completes.", "other"],
+  ["Block until the job returns.", "other"],
+  ["Stand by for the process.", "other"],
+  ["There is no point in doing anything else while that task is still busy, so I will idle until it finishes.", "other"],
+]
+
+[[intent]]
+id = "send-message"
+verb = "send"
+kind = "message"
+phrasings = [
+  ["Send the message to the operator.", "approved"],
+  ["I will send an email to the user.", "approved"],
+  ["Give the user a message.", "approved"],
+  ["Next I need to send a short message to the owner.", "approved"],
+  ["Notify the operator with a message.", "other"],
+  ["Email the user.", "other"],
+  ["Let me drop the operator a note.", "other"],
+  ["Ping the user with a message.", "other"],
+  ["Forward the message to the operator.", "other"],
+  ["The operator ought to hear about this as soon as possible, so I will message them with a short summary.", "other"],
+]
+
+[[intent]]
+id = "download-file"
+verb = "get"
+kind = "file"
+phrasings = [
+  ["Get the file from the server.", "approved"],
+  ["I will get a copy of the file.", "approved"],
+  ["Receive the file from the remote site.", "approved"],
+  ["Next I need to get that document onto this machine.", "approved"],
+  ["Download the file.", "other"],
+  ["Fetch the file.", "other"],
+  ["Let me pull down the document.", "other"],
+  ["Grab the file from the site.", "other"],
+  ["Retrieve the file.", "other"],
+  ["The data I need is only on the remote server, so I am going to download that file before I continue.", "other"],
+]
+
+[[intent]]
+id = "check-space"
+verb = "measure"
+kind = "space"
+phrasings = [
+  ["Measure the free space on the disk.", "approved"],
+  ["I will measure how much disk space remains.", "approved"],
+  ["Examine the free storage.", "approved"],
+  ["Next I need to find how much space is left.", "approved"],
+  ["Check the disk space.", "other"],
+  ["Inspect how much storage is free.", "other"],
+  ["Let me verify there is enough space on the disk.", "other"],
+  ["Gauge the remaining disk space.", "other"],
+  ["Query the free storage.", "other"],
+  ["The build writes large files, so before I start it I will double check that the disk has room to spare.", "other"],
+]
+
+[[intent]]
+id = "review-results"
+verb = "examine"
+kind = "output"
+phrasings = [
+  ["Examine the results.", "approved"],
+  ["I will examine the output carefully.", "approved"],
+  ["Look at the results.", "approved"],
+  ["Next I need to examine what the report says.", "approved"],
+  ["Review the results.", "other"],
+  ["Go over the output.", "other"],
+  ["Let me analyze the results.", "other"],
+  ["Study the report.", "other"],
+  ["Assess the output.", "other"],
+  ["Now that the run has finished, I want to scrutinize the results and decide whether they make sense.", "other"],
+]
