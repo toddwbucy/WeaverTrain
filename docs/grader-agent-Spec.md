@@ -284,7 +284,7 @@ A reverse row starts at B: its B is the sealed STE, its A is the known good, and
 
 **GRADER-BAR-FORWARD** (the operator's bar). The forward direction of the new adapter passes when both hold:
 1. **Accepted count:** its accepted B count on `heldout` is at least the old adapter's count minus the Q8 decode margin. The margin is the absolute difference between the two base runs.
-2. **No rise in errors:** in the blind review, its count of Incorrect verdicts is no higher than the old adapter's. This count leaves out Incorrect verdicts whose only reason is minor drift, so it counts wrong meaning and data altered, as the operator worded the bar. Minor drift is reported apart. The operator confirmed this reading on 2026-12-14.
+2. **No rise in errors:** in the blind review, its count of Incorrect verdicts is no higher than the old adapter's. This count leaves out Incorrect verdicts whose only reason is minor drift, so it counts wrong meaning and data altered, as the operator worded the bar. Minor drift is reported apart. The operator confirmed this reading on 2026-12-14. On 2026-12-16 at 13:42 UTC the operator ruled that "no higher" is read through GRADER-INTERVAL: the bar passes when the 95% interval of the difference in Incorrect rates, new minus old, reaches zero or below. The raw count comparison is reported beside it, never a bar. The ruling covers this bar only, not GRADER-BAR-REVERSE.
 
 It applies to the picked forward epoch, and again to the picked stage-two epoch.
 

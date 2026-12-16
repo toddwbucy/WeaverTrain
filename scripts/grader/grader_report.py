@@ -37,6 +37,11 @@ def newcombe(k1: int, n1: int, k2: int, n2: int) -> tuple[float, float] | None:
     return (d - math.sqrt((p1 - l1) ** 2 + (u2 - p2) ** 2), d + math.sqrt((u1 - p1) ** 2 + (p2 - l2) ** 2))
 
 
+def no_rise_shown(diff_ci) -> bool:
+    """GI-PART2: no rise these counts can show. The 95% interval of new minus old reaches zero or below."""
+    return diff_ci is not None and diff_ci[0] <= 0
+
+
 def fmt_ci(ci) -> str:
     return "n/a" if ci is None else f"[{ci[0] * 100:.1f}%, {ci[1] * 100:.1f}%]"
 
@@ -140,12 +145,13 @@ def forward_bar(db, cfg: dict, stage: str = "forward") -> dict | None:
         new = st.arm_counts(db, kind).get(p["adapter"])
         old = st.arm_counts(db, "forward").get(cfg["forward"]["old_adapter"])
         if new and old:
-            out["part2"] = {"new": new, "old": old, "review_kind_new": kind,
-                            "pass": new["incorrect_counted"] <= old["incorrect_counted"],
+            diff_ci = newcombe(new["incorrect_counted"], new["items"], old["incorrect_counted"], old["items"])
+            out["part2"] = {"new": new, "old": old, "review_kind_new": kind, "reading": "interval",
+                            "pass": no_rise_shown(diff_ci),
+                            "count_pass": new["incorrect_counted"] <= old["incorrect_counted"],
                             "new_ci": wilson(new["incorrect_counted"], new["items"]),
                             "old_ci": wilson(old["incorrect_counted"], old["items"]),
-                            "difference_ci": newcombe(new["incorrect_counted"], new["items"],
-                                                      old["incorrect_counted"], old["items"])}
+                            "difference_ci": diff_ci}
         else:
             out["part2"] = "no review items for one of the arms"
     else:
