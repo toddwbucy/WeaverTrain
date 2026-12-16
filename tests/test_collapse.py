@@ -79,6 +79,12 @@ def test_plurals_fold_to_the_singular_and_keep_the_kind():
     assert [(p.noun, p.kind) for p in got] == [("file", "file"), ("job", "process")]
 
 
+def test_an_irregular_plural_folds_to_its_singular_and_keeps_the_kind():
+    kinds = KINDS | {"operator": ["operator", "person"]}
+    got = lk.pairs("Find the people.", vocab(kinds=kinds))
+    assert [(p.noun, p.kind) for p in got] == [("person", "operator")]
+
+
 def test_a_noun_outside_the_laying_has_no_kind():
     assert keys("Find the value.", by="kind") == ["find (none)"]
 
@@ -138,6 +144,15 @@ def test_the_local_dictionary_loads_when_present():
     assert len({k for k, t in approved.verbs.values()}) == 208
     assert {t for _, t in both.verbs.values()} == {"approved", "technical"}
     assert [p.key("word") for p in lk.pairs("Read the configuration.", approved)] == ["read configuration"]
+
+
+def test_the_dictionary_pin_refuses_a_changed_file(tmp_path):
+    f = tmp_path / "approved-verbs.json"
+    f.write_text('{"verbs": [], "approved_words": {}}')
+    import hashlib
+    lk.check_pin(f, hashlib.sha256(f.read_bytes()).hexdigest())
+    with pytest.raises(lk.DictionaryError):
+        lk.check_pin(f, "0" * 64)
 
 
 # ------------------------------------------------------------------ PC-INTENTS and PC-SCORE
@@ -224,3 +239,25 @@ def test_the_runner_imports_only_the_standard_library_and_the_grader():
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             found.add(node.module.split(".")[0])
     assert found - set(sys.stdlib_module_names) - own == set()
+
+
+def test_paired_contrast_resamples_the_same_intents_for_both_arms():
+    base = [0.1 * i for i in range(10)]
+    same = cl.paired(base, base, b=500)
+    assert same["diff"] == 0 and same["ci"] == (0, 0)
+    up = cl.paired(base, [x + 0.2 for x in base], b=500)
+    assert abs(up["diff"] - 0.2) < 1e-9 and abs(up["ci"][0] - 0.2) < 1e-9 and abs(up["ci"][1] - 0.2) < 1e-9
+
+
+def test_score_refuses_an_arm_run_on_other_intents(tmp_path):
+    if not (REPO / "var" / "ste" / "approved-verbs.json").exists():
+        pytest.skip("the local approved word list is not on this machine")
+    (tmp_path / "base.jsonl").write_text("")
+    (tmp_path / "base.meta.json").write_text('{"collapse_files": {"ste/collapse-intents.toml": "' + "0" * 64 + '"}}')
+    with pytest.raises(cl.CollapseError, match="ran on intents"):
+        cl.score(tmp_path)
+
+
+def test_apart_requires_the_training_corpus(tmp_path):
+    with pytest.raises(SystemExit):
+        cl.main(["apart", "--handover", str(tmp_path / "h.toml"), "--record", str(tmp_path / "r.json")])

@@ -11,6 +11,7 @@ WeaverAgent Spec 15's VB-LOOKUP reads them. A plain lookup: no model, standard l
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import tomllib
@@ -19,6 +20,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 WORD = re.compile(r"[A-Za-z]+(?:['-][A-Za-z]+)*")
+
+
+# Irregular plurals, folded before the regular endings (the laying holds "person").
+IRREGULAR = {"person": ("people",)}
 
 
 class LayingError(ValueError):
@@ -40,7 +45,7 @@ def verb_forms(base: str) -> set[str]:
 def plurals(noun: str) -> set[str]:
     """Plural spellings folded to NOUN (the last word of a compound takes the ending)."""
     *head, last = noun.split()
-    ends = {last + "s", last + "es"}
+    ends = {last + "s", last + "es"} | set(IRREGULAR.get(last, ()))
     if last.endswith("y") and len(last) > 1 and last[-2] not in "aeiou":
         ends.add(last[:-1] + "ies")
     return {" ".join(head + [e]) for e in ends}
@@ -162,9 +167,24 @@ def head(text: str, vocab: Vocabulary) -> Pair | None:
 
 
 # ------------------------------------------------------------------ loading the local files
+class DictionaryError(ValueError):
+    pass
+
+
+def check_pin(path: Path, pin: str) -> None:
+    """PC-DICTIONARY: the local approved list must hash to the grader's pin."""
+    got = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    if got != pin:
+        raise DictionaryError(f"PC-DICTIONARY: {Path(path).name} sha256 {got} is not the pin {pin}")
+
+
 def load(*, technical: bool, laying: Path | None = None, verbs_json: Path | None = None) -> Vocabulary:
     """The dictionary of PC-DICTIONARY and the nouns of PC-NOUNS, from the repository's files."""
-    d = json.loads((verbs_json or REPO / "var" / "ste" / "approved-verbs.json").read_text(encoding="utf-8"))
+    if verbs_json is None:
+        verbs_json = REPO / "var" / "ste" / "approved-verbs.json"
+        check_pin(verbs_json, tomllib.loads((REPO / "config" / "grader.toml").read_text(encoding="utf-8"))
+                  ["checks"]["approved_verbs"])
+    d = json.loads(Path(verbs_json).read_text(encoding="utf-8"))
     approved = {v["key"]: v["forms"] for v in d["verbs"]}
     approved_nouns = [w for w, parts in d["approved_words"].items() if "n" in parts]
     tech_verbs = list(tomllib.loads((REPO / "ste" / "technical-verbs.toml").read_text(encoding="utf-8"))["verbs"])

@@ -1,13 +1,15 @@
 """The paraphrase collapse test (docs/collapse-brief.md, s105).
 
-    collapse.py apart --handover FILE --record OUT.json [--against FILE ...]   # PC-APART
+    collapse.py apart --handover FILE --record OUT.json --against FILE ...     # PC-APART
     collapse.py run   --handover FILE --arm (base|ADAPTER) --bus BUS --out DIR  # PC-ARMS, one arm
     collapse.py score --out DIR --json FILE --md FILE --html FILE              # PC-SCORE
 
 Run it with the system python3 -I, as the grader. It imports the grader's server and checks
 unchanged, and nothing outside the standard library. The handover is the grader's local
 handover file: it names the base GGUF, the frozen to_ste prompt, the sample file and the
-adapter files. Every output stays outside the repository.
+adapter files. --against names the training batches' source and converted text (required;
+the sample file and the to_ste prompt come from the handover). Every output stays outside
+the repository.
 """
 
 from __future__ import annotations
@@ -252,6 +254,17 @@ def bootstrap(values: list[float], seed: int = SEED, b: int = BOOT) -> tuple[flo
     return (means[int(0.025 * b)], means[int(0.975 * b) - 1])
 
 
+def paired(base: list[float], arm: list[float], seed: int = SEED, b: int = BOOT) -> dict:
+    """Arm minus base, pooled over intents, with a bootstrap that resamples the same intents
+    for both arms."""
+    require(len(base) == len(arm) and base, "PC-SCORE: paired shares differ in length")
+    rng = random.Random(seed)
+    n = len(base)
+    d = [y - x for x, y in zip(base, arm)]
+    means = sorted(sum(d[rng.randrange(n)] for _ in range(n)) / n for _ in range(b))
+    return {"diff": sum(d) / n, "ci": (means[int(0.025 * b)], means[int(0.975 * b) - 1])}
+
+
 def modal(heads: list[str | None]) -> dict:
     """The mode of the head pairs (None = no pair), its share, ties, and the no-pair share."""
     n = len(heads)
@@ -317,6 +330,7 @@ ARM_ORDER = ["base", "granite-r1-epoch-2", "granite-s81-a-epoch-1", "granite-s81
 
 def score(out: Path) -> dict:
     intents = load_intents()
+    intents_sha = sha256_file(INTENTS)
     vocabs = {"approved": lk.load(technical=False, laying=LAYING), "technical": lk.load(technical=True, laying=LAYING)}
     arms = {}
     for arm in ARM_ORDER:
@@ -324,11 +338,21 @@ def score(out: Path) -> dict:
         if p.exists():
             rows = [json.loads(ln) for ln in open(p, encoding="utf-8") if ln.strip()]
             meta = json.loads((out / f"{arm}.meta.json").read_text(encoding="utf-8"))
+            got = (meta.get("collapse_files") or {}).get("ste/collapse-intents.toml")
+            require(got == intents_sha, f"PC-SCORE: arm {arm} ran on intents {got}, not {intents_sha}")
             arms[arm] = {"meta": {k: meta.get(k) for k in ("verified", "started_at", "ended_at", "seconds", "bus",
                                                             "engine", "server_version", "flags", "cache")}
                          | {"commit": meta["code"]["commit"], "server": meta.get("server")},
                          "score": score_arm(rows, intents, vocabs), "rows": rows}
-    return {"at": now(), "intents": intents, "arms": arms, "bootstrap": {"b": BOOT, "seed": SEED}}
+    if "base" in arms:
+        for arm, a in arms.items():
+            if arm != "base":
+                a["score"]["vs_base"] = {
+                    name: paired(*[[x["score"]["readings"][name]["per_intent"][it["id"]]["modal_share"]
+                                    for it in intents] for x in (arms["base"], a)])
+                    for name in a["score"]["readings"]}
+    return {"at": now(), "intents": intents, "arms": arms, "bootstrap": {"b": BOOT, "seed": SEED},
+            "intents_sha256": intents_sha}
 
 
 def pct(x: float) -> str:
@@ -347,6 +371,10 @@ def markdown(res: dict) -> str:
             lines.append(f"| {arm} | {name} | {pct(r['pooled_modal'])} | {ci(r['pooled_modal_ci'])} | "
                          f"{pct(r['pooled_none'])} | {ci(r['pooled_none_ci'])} | {pct(r['verb_only_pooled'])} | "
                          f"{len(r['shared_modal'])} |")
+    lines += ["", "| Arm | Reading | Modal share minus base | 95% CI (paired over intents) |", "|---|---|---|---|"]
+    for arm, a in res["arms"].items():
+        for name, c in a["score"].get("vs_base", {}).items():
+            lines.append(f"| {arm} | {name} | {100 * c['diff']:+.1f} | {ci(c['ci'])} |")
     return "\n".join(lines) + "\n"
 
 
@@ -369,6 +397,12 @@ def page(res: dict) -> str:
                        f"<td>{ci(r['pooled_modal_ci'])}</td><td class=n>{pct(r['pooled_none'])}</td>"
                        f"<td>{ci(r['pooled_none_ci'])}</td><td class=n>{pct(r['verb_only_pooled'])}</td>"
                        f"<td>{len(r['shared_modal'])}: {e(', '.join(r['shared_modal']))}</td></tr>")
+    out.append("</table><h2>Each arm minus the base (modal share, paired bootstrap over intents)</h2><table>"
+               "<tr><th>Arm</th><th>Reading</th><th>Difference (points)</th><th>95% CI</th></tr>")
+    for arm, a in res["arms"].items():
+        for name, c in a["score"].get("vs_base", {}).items():
+            out.append(f"<tr><td>{e(arm)}</td><td>{e(name)}</td><td class=n>{100 * c['diff']:+.1f}</td>"
+                       f"<td>{ci(c['ci'])}</td></tr>")
     out.append("</table><h2>Per arm: STE check, calls, timing</h2><table><tr><th>Arm</th><th>STE check pass</th>"
                "<th>Calls</th><th>Failed</th><th>Truncated</th><th>Prompt tokens</th><th>Prompt ms</th>"
                "<th>Generated tokens</th><th>Generated ms</th><th>Wall s</th><th>Adapter sha256</th></tr>")
@@ -416,7 +450,8 @@ def main(argv=None) -> int:
     a1 = sub.add_parser("apart")
     a1.add_argument("--handover", type=Path, required=True)
     a1.add_argument("--record", type=Path, required=True)
-    a1.add_argument("--against", type=Path, nargs="*", default=[])
+    a1.add_argument("--against", type=Path, nargs="+", required=True,
+                    help="the training batches' source and converted text (PC-APART)")
     a2 = sub.add_parser("run")
     a2.add_argument("--handover", type=Path, required=True)
     a2.add_argument("--arm", required=True)
@@ -458,6 +493,6 @@ if __name__ == "__main__":
     import grader_server as gs
     try:
         sys.exit(main())
-    except (CollapseError, gs.ServerError, lk.LayingError, grader.GraderError) as e:
+    except (CollapseError, gs.ServerError, lk.LayingError, lk.DictionaryError, grader.GraderError) as e:
         print(f"error: {e}", file=sys.stderr)
         sys.exit(2)
