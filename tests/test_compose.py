@@ -195,3 +195,13 @@ def test_a_repeated_uuid_is_resolved_by_the_rows_text(tmp_path):
     assert got["k001"]["messages"][2]["content"] == "The right note." and found["lines"] == {"k001": [1]}
     with pytest.raises(cp.ComposeError):
         cp.trajectories(f, [row | {"reference": "Not there."}])
+
+
+# ------------------------------------------------------------------ CS-TRANSLATE
+def test_a_task_keeps_its_english_when_its_call_or_placeholder_check_fails():
+    ok = {"ste": "Find the bug.", "checks": {"placeholders": {"ok": True}}}
+    lost = {"ste": "Find the bug.", "checks": {"placeholders": {"ok": False}}}
+    failed = {"ste": None, "checks": None}
+    assert cp.task_gate(ok) is None
+    assert cp.task_gate(lost) == "placeholder check failed"
+    assert cp.task_gate(failed) == "call failed"

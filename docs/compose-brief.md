@@ -48,6 +48,12 @@ It compares the base model with the base model plus the epoch 4 adapter.
   masked, the grader's budget), once.
 - The translation, its call record and its STE check are recorded. Both arms get the same
   text. A failed call keeps the English task, and the record says so.
+- Amendment after the translation stage: a task whose translation fails the placeholder
+  check also keeps its English, recorded per row with the reason. In that stage all 100
+  task translations failed the check: a task lost a median 57% of its masked code names,
+  and 69 of 100 lost more than 25%. Task length is median 1,143 tokens. The damaged
+  translations are kept on the machine as their own finding. The subset prose kept its
+  code names (262 of 263 message texts, 16 of 17 notes), and it is used as planned.
 
 **CS-SUBSET.** The agent's earlier messages stay in English for all 100 rows (a limit). A
 subset of 20 rows (10 finals, 10 narrations, seed 112) runs a second time, both arms, with
@@ -106,6 +112,9 @@ Results are never pooled with `python-hf` results.
 
 ## Limits
 
+- The task reaches the arms in English on every row where its translation failed the
+  placeholder check (CS-TRANSLATE). The test then measures an STE reply composed from an
+  English task.
 - The agent's earlier messages are English in the main condition. In the real agent they would
   be its own STE. The subset measures the effect.
 - A turn keeps only the latest part of a long trajectory.

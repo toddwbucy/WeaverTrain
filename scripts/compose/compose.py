@@ -426,6 +426,15 @@ def translate(h: dict, out: Path, bus: str, part: str) -> dict:
 
 
 # ------------------------------------------------------------------ turns (CPU)
+def task_gate(t: dict) -> str | None:
+    """CS-TRANSLATE: why a task keeps its English, or None when the STE text is used."""
+    if not t["ste"]:
+        return "call failed"
+    if not t["checks"]["placeholders"]["ok"]:
+        return "placeholder check failed"
+    return None
+
+
 def turns(out: Path) -> dict:
     rows = read_jsonl(out / "rows.jsonl")
     tr = {}
@@ -438,9 +447,10 @@ def turns(out: Path) -> dict:
     recs, kept_english = [], []
     for r in rows:
         t = tr[f"{r['row_id']}/task"]
-        task = t["ste"] if t["ste"] else r["window"]["task"]
-        if not t["ste"]:
-            kept_english.append(f"{r['row_id']}/task")
+        why = task_gate(t)
+        task = r["window"]["task"] if why else t["ste"]
+        if why:
+            kept_english.append({"item": t["item"], "reason": why})
         conds = ["context-english"] + (["context-ste"] if r["subset"] else [])
         for cond in conds:
             sub = None
@@ -453,7 +463,7 @@ def turns(out: Path) -> dict:
                             if x["ste"]:
                                 sub[p["key"]] = x["ste"]
                             else:
-                                kept_english.append(x["item"])
+                                kept_english.append({"item": x["item"], "reason": "call failed"})
             masked, codes = mask(turn_text(r["window"], task, sub))
             recs.append({"row_id": r["row_id"], "kind": r["kind"], "cond": cond, "masked": masked, "codes": codes,
                          "user": user_message(masked, r["kind"])})
