@@ -275,17 +275,36 @@ def dataset_path() -> tuple[Path, str]:
     return Path(os.environ["WEAVER_TRAIN_DATA_STORE"]) / spec["local_dir"] / f[0]["path"], f[0]["sha256"]
 
 
-def trajectories(path: Path, uuids: set[str]) -> dict[str, dict]:
-    out = {}
+def same_loc(a: dict, b: dict) -> bool:
+    return all(a.get(k) == b.get(k) for k in ("msg", "field", "call"))
+
+
+def matches(traj: dict, row: dict) -> bool:
+    """The trajectory holds the row's text at the row's place (ste_convert.segments, the kit's rule)."""
+    import ste_convert
+    return any(same_loc(loc, row["loc"]) and ste_convert.split_ws(text)[1] == row["reference"]
+               for loc, text in ste_convert.segments(traj))
+
+
+def trajectories(path: Path, rows: list[dict]) -> tuple[dict[str, dict], dict]:
+    """Each row's trajectory. A uuid can repeat in the dataset, so the row's text picks the line."""
+    want = {}
+    for r in rows:
+        want.setdefault(r["uuid"], []).append(r)
+    out, lines = {}, {}
     with open(path, encoding="utf-8") as f:
-        for line in f:
-            r = json.loads(line)
-            if r.get("uuid") in uuids:
-                out[r["uuid"]] = r
-                if len(out) == len(uuids):
-                    break
-    require(len(out) == len(uuids), f"the dataset holds {len(out)} of {len(uuids)} trajectories")
-    return out
+        for n, line in enumerate(f):
+            if not any(u in line[:200] for u in want) and '"uuid"' in line[:200]:
+                continue
+            t = json.loads(line)
+            for r in want.get(t.get("uuid"), []):
+                if matches(t, r):
+                    lines.setdefault(r["row_id"], []).append(n)
+                    out.setdefault(r["row_id"], t)
+    missing = sorted(r["row_id"] for r in rows if r["row_id"] not in out)
+    require(not missing, f"CS-ROWS: no dataset line holds the text of {missing}")
+    return out, {"lines": {k: v for k, v in sorted(lines.items())},
+                 "rows_with_more_than_one_line": sorted(k for k, v in lines.items() if len(v) > 1)}
 
 
 # ------------------------------------------------------------------ build (CPU)
@@ -305,10 +324,11 @@ def build(h: dict, out: Path) -> dict:
     require(check["pass"], f"CS-ROWS: rows in the training batches: {check['rows_in_training']}")
     dpath, dsha = dataset_path()
     require(cl.sha256_file(dpath) == dsha, "the dataset file differs from its manifest")
-    traj = trajectories(dpath, {r["uuid"] for r in rows})
+    traj, found = trajectories(dpath, rows)
     items = []
     for r in rows:
-        msgs = traj[r["uuid"]]["messages"]
+        r["dataset_line"] = found["lines"][r["row_id"]][0]
+        msgs = traj[r["row_id"]]["messages"]
         upto = r["loc"]["msg"]
         w = window(msgs, upto)
         r["window"] = w
@@ -326,7 +346,8 @@ def build(h: dict, out: Path) -> dict:
     rec = {"at": cl.now(), "rows": len(rows), "finals": sum(r["kind"] == "final" for r in rows),
            "narrations": sum(r["kind"] == "narration" for r in rows), "subset": sorted(subset_ids(rows)),
            "items": len(items), "subset_items": len(items) - len(rows), "training_check": check,
-           "dataset": {"file": dpath.name, "sha256": dsha},
+           "dataset": {"file": dpath.name, "sha256": dsha,
+                       "rows_with_more_than_one_line": found["rows_with_more_than_one_line"]},
            "kit_500": cfg["samples"]["kit_500"], "heldout_kit": cl.sha256_file(Path(h["s112"]["heldout_kit"])),
            "to_ste": cfg["prompts"]["to_ste"], "compose_system": grader.sha256_text(system),
            "points_system": grader.sha256_text(POINTS_SYSTEM), "verdicts_system": grader.sha256_text(VERDICTS_SYSTEM),

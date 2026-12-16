@@ -181,3 +181,17 @@ def test_the_runner_imports_only_the_standard_library_and_the_repositorys_script
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             found.add(node.module.split(".")[0])
     assert found - set(sys.stdlib_module_names) - own == set()
+
+
+def test_a_repeated_uuid_is_resolved_by_the_rows_text(tmp_path):
+    def traj(text):
+        m = msgs(n_pairs=1)
+        m[2]["content"] = text
+        return {"uuid": "u1", "messages": m}
+    f = tmp_path / "d.jsonl"
+    f.write_text(json.dumps(traj("Other words.")) + "\n" + json.dumps(traj("The right note.")) + "\n")
+    row = {"row_id": "k001", "uuid": "u1", "loc": {"msg": 2, "field": "content"}, "reference": "The right note."}
+    got, found = cp.trajectories(f, [row])
+    assert got["k001"]["messages"][2]["content"] == "The right note." and found["lines"] == {"k001": [1]}
+    with pytest.raises(cp.ComposeError):
+        cp.trajectories(f, [row | {"reference": "Not there."}])
