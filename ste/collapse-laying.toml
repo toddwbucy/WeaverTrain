@@ -1,0 +1,25 @@
+# The test laying of noun kinds for the paraphrase collapse test (docs/collapse-brief.md,
+# PC-NOUNS). Written by hand for this test; our own. Each member noun belongs to exactly one
+# kind (WeaverAgent Spec 15, VB-VOCAB's laying check). A member is matched as written in
+# lower case; a plural folds to its singular. It is not the agent's laying.
+
+[kinds]
+file = ["file", "document"]
+directory = ["directory", "folder"]
+test = ["test", "test suite", "test case", "unit test"]
+process = ["process", "job", "task", "program"]
+server = ["server", "service", "daemon"]
+memory = ["memory", "fact", "note", "knowledge"]
+operator = ["operator", "user", "person", "human", "owner"]
+package = ["package", "dependency", "library"]
+page = ["page", "web page", "website", "site", "url", "link"]
+log = ["log", "logfile"]
+error = ["error", "bug", "fault", "failure", "problem", "defect"]
+change = ["change", "edit", "diff", "patch", "commit", "modification"]
+branch = ["branch"]
+configuration = ["configuration", "config", "setting", "option", "parameter"]
+message = ["message", "email", "question", "answer"]
+output = ["output", "result", "report", "summary"]
+space = ["space", "disk", "storage"]
+text = ["text", "string", "word", "phrase", "pattern"]
+code = ["code", "codebase", "source", "function", "repository"]
