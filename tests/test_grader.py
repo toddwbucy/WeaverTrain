@@ -440,6 +440,7 @@ def test_forward_pick_review_and_bar(world):
     assert st.item_after_verdict(db, rows[0]["item_id"])["agent_grade"]["verdict"] == "faithful"
     bar = grader_report.forward_bar(db, cfg)
     assert bar["part1"]["margin"] == 0 and bar["part1"]["pass"] and bar["part2"]["pass"]
+    assert bar["part2"]["reading"] == "interval" and bar["part2"]["count_pass"] is True
     text = grader_report.report(db, cfg)
     assert "GRADER-BAR-FORWARD" in text
     for s in world["samples"]:
@@ -734,6 +735,7 @@ def test_r1_the_forward_bar_judges_the_stage_two_pick_too(world):
     bar = grader_report.forward_bar(db, cfg, "stage_two")
     assert bar["judges"] == {"stage": "stage_two", "adapter": "two-epoch-1", "epoch": 1, "run": runs["two-epoch-1"]}
     assert bar["part2"]["review_kind_new"] == "forward_final" and bar["part2"]["pass"] is False
+    assert bar["part2"]["count_pass"] is False and bar["part2"]["difference_ci"][0] > 0
     assert grader_report.forward_bar(db, cfg, "forward")["judges"]["adapter"] == "new-epoch-1"
     text = grader_report.report(db, cfg)
     assert "the picked stage-two epoch" in text and "the picked forward epoch" in text
@@ -924,3 +926,23 @@ def test_an_abandoned_run_is_never_resumed_or_picked(world):
     with pytest.raises(grader.GraderError, match="abandoned"):
         grader.abandon(db, run_id, "again")
     assert "- abandoned at " in grader_report.report(db, cfg)
+
+
+# ------------------------------------------------------------------ GI-PART2 (docs/grader-interval-brief.md)
+def test_gi_part2_no_rise_the_counts_can_show():
+    """The s96 forward stage: 4 of 64 against 3 of 61 fails the raw count, but shows no rise."""
+    ci = grader_report.newcombe(4, 64, 3, 61)
+    assert ci[0] < 0 < ci[1]
+    assert grader_report.no_rise_shown(ci) and not 4 <= 3
+
+
+def test_gi_part2_a_rise_the_counts_show_fails():
+    ci = grader_report.newcombe(20, 64, 3, 61)
+    assert ci[0] > 0 and not grader_report.no_rise_shown(ci)
+    assert not grader_report.no_rise_shown(None)
+
+
+def test_gi_scope_the_reverse_bar_is_unchanged():
+    src = (GRADER / "grader_report.py").read_text()
+    rev = src[src.index("def reverse_bar"):]
+    assert "no_rise_shown" not in rev and '"pass": share(a) <= share(b)' in rev
