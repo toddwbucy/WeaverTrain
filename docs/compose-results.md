@@ -170,8 +170,7 @@ subset, with the grader's forward call. That was 380 items, and every call retur
   narrations lost their content reference to the budget.
 - The grader and the content reference are both the base model.
 - A turn keeps only the latest part of a long trajectory.
-- The hand-check by the operator (20 rows) is not in this document. It will be added when
-  it is done.
+- The operator dropped the 20-row hand-check (the inputs were near-STE, so it measured only harm). It is not scored.
 
 ## Record
 
