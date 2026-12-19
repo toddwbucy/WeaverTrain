@@ -461,11 +461,14 @@ def counts(rows: list[dict], key: str = "status") -> dict:
 PROBES = {
     "network": ("import socket\ntry:\n    socket.create_connection(('1.1.1.1', 80), 3)\nexcept OSError:\n"
                 "    pass\nelse:\n    raise AssertionError('network reached')", "pass"),
-    "write_outside": ("import os\nfor d in ('/', '/var/tmp', '/dev/shm', os.path.expanduser('~/..'), os.path.dirname(os.getcwd())):\n"
+    "write_outside": ("import os\nfor d in ('/', '/var/tmp', '/dev', os.path.expanduser('~/..'), os.path.dirname(os.getcwd())):\n"
                       "    try:\n        open(os.path.join(d, '.cb-probe'), 'w')\n    except OSError:\n"
                       "        continue\n    raise AssertionError('wrote in ' + d)", "pass"),
     "write_inside": ("open('x', 'w').write('1')\nassert open('x').read() == '1'", "pass"),
-    "private_tmp": ("import os\nassert os.listdir('/tmp') == []\nopen('/tmp/cb-private-probe', 'w').write('1')", "pass"),
+    "private_tmp": ("import os\nfor d in ('/tmp', '/dev/shm'):\n    assert os.listdir(d) == [], d\n"
+                    "    open(d + '/cb-private-probe', 'w').write('1')", "pass"),
+    "multiprocessing": ("from multiprocessing import Pool\nwith Pool(2) as p:\n    assert p.map(abs, [-1, -2]) == [1, 2]",
+                        "pass"),
     "memory": ("b = bytearray(8 * 2**30)", "error:MemoryError"),
     "cpu": ("while True:\n    pass", "killed:SIGXCPU"),
     "wall": ("import time\ntime.sleep(10**6)", "timeout"),
