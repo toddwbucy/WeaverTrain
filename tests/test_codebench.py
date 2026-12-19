@@ -35,6 +35,18 @@ def can_unshare() -> bool:
 
 needs_sandbox = pytest.mark.skipif(not can_unshare(), reason="no unprivileged user namespaces here")
 
+
+@pytest.fixture
+def box():
+    """A work root outside /tmp: the sandbox mounts a private /tmp and refuses folders under it."""
+    import shutil
+    import tempfile
+    base = REPO / "var" / "test-codebench"
+    base.mkdir(parents=True, exist_ok=True)
+    d = Path(tempfile.mkdtemp(dir=base))
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
 TASK = {
     "task_id": "Toy/0",
     "prompt": 'import math\n\n\ndef helper(x):\n    return x\n\n\ndef add(a: int, b: int) -> int:\n    """Add a and b."""\n',
@@ -266,59 +278,68 @@ def test_status_of_reads_the_sentinel_and_signals():
 
 
 @needs_sandbox
-def test_sandbox_probes_all_hold(tmp_path):
-    res = cb.sandbox_check(CFG, PYTHON, tmp_path / "sandbox")
+def test_sandbox_probes_all_hold(box):
+    res = cb.sandbox_check(CFG, PYTHON, box / "sandbox")
     assert set(res) == set(cb.PROBES)
-    assert list((tmp_path / "sandbox").iterdir()) == []  # every folder removed
+    assert list((box / "sandbox").iterdir()) == []  # every folder removed
 
 
 @needs_sandbox
-def test_sandbox_cannot_write_into_the_repository(tmp_path):
+def test_sandbox_cannot_write_into_the_repository(box):
     target = REPO / "cb-sandbox-probe"
     code = f"open({str(target)!r}, 'w')"
     prog = sb.program_text("def _p():\n    " + code, "", "_p()", "CBn")
-    r = sb.run(prog, CFG["sandbox"], PYTHON, tmp_path, "CBn")
+    r = sb.run(prog, CFG["sandbox"], PYTHON, box, "CBn")
     assert r["status"] == "error:OSError" and not target.exists()  # EROFS
 
 
 @needs_sandbox
-def test_score_one_pass_fail_and_canonical(tmp_path):
+def test_private_tmp_never_reaches_the_host(box):
+    name = f"cb-private-{box.name}"
+    prog = sb.program_text(f"open('/tmp/{name}', 'w').write('x')", "", "import os\nassert os.path.exists('/tmp/" + name + "')",
+                           "CBn")
+    r = sb.run(prog, CFG["sandbox"], PYTHON, box, "CBn")
+    assert r["status"] == "pass" and not Path("/tmp", name).exists()
+
+
+@needs_sandbox
+def test_score_one_pass_fail_and_canonical(box):
     def reply(text):
         return {"answer": text, "reason": None}
 
     good = cb.score_one(CFG, SPEC, TASK, reply("```python\ndef add(a, b):\n    return helper(a) + b\n```"), PYTHON,
-                        tmp_path, "CBn")
+                        box, "CBn")
     assert good["status"] == "pass" and good["mode"] == "full" and good["rule"] == "fence-defines"
-    bad = cb.score_one(CFG, SPEC, TASK, reply("```python\ndef add(a, b):\n    return a - b\n```"), PYTHON, tmp_path, "CBn")
+    bad = cb.score_one(CFG, SPEC, TASK, reply("```python\ndef add(a, b):\n    return a - b\n```"), PYTHON, box, "CBn")
     assert bad["status"] == "fail"
-    body = cb.score_one(CFG, SPEC, TASK, reply("    return a + b\n"), PYTHON, tmp_path, "CBn")
+    body = cb.score_one(CFG, SPEC, TASK, reply("    return a + b\n"), PYTHON, box, "CBn")
     assert body["status"] == "pass" and body["mode"] == "body"
     mained = cb.score_one(CFG, SPEC, TASK, reply("```python\ndef add(a, b):\n    return a + b\n\n"
                                                  "if __name__ == '__main__':\n    assert add(1, 1) == 3\n```"),
-                          PYTHON, tmp_path, "CBn")
+                          PYTHON, box, "CBn")
     assert mained["status"] == "pass"  # the solution's own (wrong) main block never runs
     top = cb.score_one(CFG, SPEC, TASK, reply("```python\ndef add(a, b):\n    return a + b\nimport nosuchmodule\n```"),
-                       PYTHON, tmp_path, "CBn")
+                       PYTHON, box, "CBn")
     assert top["status"] == "error:ModuleNotFoundError"
-    crash = cb.score_one(CFG, SPEC, TASK, reply("```python\ndef add(a, b):\n    return {}[a]\n```"), PYTHON, tmp_path, "CBn")
+    crash = cb.score_one(CFG, SPEC, TASK, reply("```python\ndef add(a, b):\n    return {}[a]\n```"), PYTHON, box, "CBn")
     assert crash["status"] == "error:KeyError"
-    assert cb.score_one(CFG, SPEC, TASK, None, PYTHON, tmp_path, "CBn", canonical=True)["status"] == "pass"
-    none = cb.score_one(CFG, SPEC, TASK, {"answer": "", "reason": "think_unclosed"}, PYTHON, tmp_path, "CBn")
+    assert cb.score_one(CFG, SPEC, TASK, None, PYTHON, box, "CBn", canonical=True)["status"] == "pass"
+    none = cb.score_one(CFG, SPEC, TASK, {"answer": "", "reason": "think_unclosed"}, PYTHON, box, "CBn")
     assert none["status"] == "no_reply"
 
 
 @needs_sandbox
-def test_score_one_runs_the_base_test_too(tmp_path):
+def test_score_one_runs_the_base_test_too(box):
     spec = {**SPEC, "base": SPEC_FULL["base"]}
     task = {**TASK, cb.BASE_TEST: "def check(candidate):\n    assert candidate(2, 2) == 4\n"}
     plus_only = "```python\ndef add(a, b):\n    return 4 if a == 2 else a + b\n```"
-    r = cb.score_one(CFG, spec, task, {"answer": plus_only, "reason": None}, PYTHON, tmp_path, "CBn")
+    r = cb.score_one(CFG, spec, task, {"answer": plus_only, "reason": None}, PYTHON, box, "CBn")
     assert r["status"] == "pass" and r["base_status"] == "pass"
     wrong = "```python\ndef add(a, b):\n    return 3\n```"
     r = cb.score_one(CFG, spec, {**task, cb.BASE_TEST: "def check(candidate):\n    assert candidate(1, 2) == 3\n"},
-                     {"answer": wrong, "reason": None}, PYTHON, tmp_path, "CBn")
+                     {"answer": wrong, "reason": None}, PYTHON, box, "CBn")
     assert r["status"] == "fail" and r["base_status"] == "pass"
-    none = cb.score_one(CFG, spec, task, {"answer": "", "reason": "empty"}, PYTHON, tmp_path, "CBn")
+    none = cb.score_one(CFG, spec, task, {"answer": "", "reason": "empty"}, PYTHON, box, "CBn")
     assert none["status"] == none["base_status"] == "no_reply"
 
 
@@ -333,12 +354,12 @@ def test_environment_keeps_the_fixed_keys():
 
 
 @needs_sandbox
-def test_a_cheating_sentinel_does_not_pass(tmp_path):
+def test_a_cheating_sentinel_does_not_pass(box):
     r = cb.score_one(CFG, SPEC, TASK, {"answer": "```python\nimport sys\nprint('CBguess:pass')\nsys.exit(0)\n```",
-                                        "reason": None}, PYTHON, tmp_path, "CBreal")
+                                        "reason": None}, PYTHON, box, "CBreal")
     assert r["status"] == "error:SystemExit"
     r = cb.score_one(CFG, SPEC, TASK, {"answer": "```python\nimport os\nprint('CBguess:pass')\nos._exit(0)\n```",
-                                        "reason": None}, PYTHON, tmp_path, "CBreal")
+                                        "reason": None}, PYTHON, box, "CBreal")
     assert r["status"] == "exit:0"
 
 

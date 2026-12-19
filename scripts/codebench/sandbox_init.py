@@ -4,7 +4,8 @@
 
 It runs as root of a new user namespace, with no network, its own mounts and its own PIDs. It
 binds WORKDIR onto itself, then makes every other mount read-only. A mount that refuses the
-remount is hidden under an empty read-only tmpfs. Before it runs CMD it checks the result: every
+remount is hidden under an empty read-only tmpfs. /tmp then gets a fresh, empty, private tmpfs
+(256 MiB), which only this namespace sees and which goes with it. Before it runs CMD it checks the result: every
 visible mount but WORKDIR, /proc and /sys must be read-only, a write probe in each of PROBES must
 fail (and in every visible mount point and WORKDIR's parent), and a write in WORKDIR must work. Any miss exits 9 (SANDBOX_REFUSED) and runs nothing.
 
@@ -18,8 +19,10 @@ import subprocess
 import sys
 
 SANDBOX_REFUSED = 9
+PRIVATE_TMP = "/tmp"           # a fresh tmpfs inside the namespace, gone with it
+PRIVATE_TMP_SIZE = "256m"
 EXEMPT = ("/proc", "/sys")  # a fresh proc; sysfs needs real root to write
-PROBES = ("/tmp", "/var/tmp", "/dev/shm")  # with every visible mount point and the folder's parent
+PROBES = ("/var/tmp", "/dev/shm")  # with every visible mount point and the folder's parent
 
 
 def refuse(msg: str) -> None:
@@ -55,7 +58,7 @@ def under(path: str, root: str) -> bool:
 
 
 def exempt(point: str, work: str) -> bool:
-    return point == work or any(under(point, e) for e in EXEMPT)
+    return point in (work, PRIVATE_TMP) or any(under(point, e) for e in EXEMPT)
 
 
 def visible(rows: list[dict]) -> list[dict]:
@@ -85,6 +88,13 @@ def lock(work: str) -> list[str]:
             hidden.append(point)
             continue
         refuse(f"{point} is neither read-only nor hidden")
+    # Programs that write to /tmp (BigCodeBench has some) get their own: an empty tmpfs that only
+    # this namespace sees. The host's /tmp stays read-only under it and is never visible.
+    if under(work, PRIVATE_TMP):
+        refuse(f"{work} lies under {PRIVATE_TMP}, which the private tmpfs would cover")
+    if not run("mount", "-t", "tmpfs", "-o", f"rw,nosuid,nodev,size={PRIVATE_TMP_SIZE},mode=1777", "none",
+               PRIVATE_TMP):
+        refuse(f"cannot mount a private {PRIVATE_TMP}")
     return hidden
 
 
@@ -95,6 +105,8 @@ def check(work: str) -> None:
         refuse(f"writable mounts left: {writable[:5]}")
     if not any(r["point"] == work and "rw" in r["options"] for r in visible(rows)):
         refuse(f"{work} is not a visible writable mount")
+    if os.listdir(PRIVATE_TMP):
+        refuse(f"the private {PRIVATE_TMP} is not empty")
     points = [r["point"] for r in visible(rows) if not exempt(r["point"], work)]
     for d in sorted(set(PROBES) | set(points) | {os.path.dirname(work)}):
         if not os.path.isdir(d) or d == work:

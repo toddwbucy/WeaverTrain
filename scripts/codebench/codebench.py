@@ -53,7 +53,7 @@ CONFIG = REPO / "config" / "codebench.toml"
 BASE_TEST = "_cb_base_test"  # a task's base test, joined from the base snapshot (CB-BASE-TESTS)
 PYTHON = REPO / ".venv" / "bin" / "python"
 CODE_FILES = ("scripts/codebench/codebench.py", "scripts/codebench/sandbox.py",
-              "scripts/codebench/sandbox_init.py", "scripts/grader/grader_server.py", "config/codebench.toml")
+              "scripts/codebench/sandbox_init.py", "scripts/codebench/bcb_env.py", "scripts/grader/grader_server.py", "config/codebench.toml")
 
 
 class BenchError(RuntimeError):
@@ -123,6 +123,11 @@ def interpreter(spec: dict) -> str:
         return str(PYTHON)
     path = Path(env(spec["python_env"])) / "bin" / "python"
     require(path.exists(), f"CB-PYTHON: no interpreter in {spec['python_env']}")
+    import bcb_env
+    try:
+        bcb_env.verify()
+    except bcb_env.EnvError as e:
+        raise BenchError(str(e)) from e
     return str(path)
 
 
@@ -414,7 +419,7 @@ def score_one(cfg: dict, spec: dict, task: dict, reply: dict | None, python: str
     row = {"task_id": task["task_id"]}
     if canonical:
         code, rule = task["canonical_solution"], "canonical"
-        body, mode = task[spec["prompt_field"]] + code, "body"
+        body, mode = task[spec["prompt_field"]] + "\n" + code, "body"  # as BigCodeBench's harness joins them
     else:
         if reply.get("reason") in ("too_long", "think_unclosed") or not (reply.get("answer") or "").strip():
             out = {**row, "status": "no_reply", "reason": reply.get("reason"), "rule": None, "mode": None}
@@ -456,10 +461,11 @@ def counts(rows: list[dict], key: str = "status") -> dict:
 PROBES = {
     "network": ("import socket\ntry:\n    socket.create_connection(('1.1.1.1', 80), 3)\nexcept OSError:\n"
                 "    pass\nelse:\n    raise AssertionError('network reached')", "pass"),
-    "write_outside": ("import os\nfor d in ('/', '/tmp', '/var/tmp', '/dev/shm', os.path.expanduser('~/..'), os.path.dirname(os.getcwd())):\n"
+    "write_outside": ("import os\nfor d in ('/', '/var/tmp', '/dev/shm', os.path.expanduser('~/..'), os.path.dirname(os.getcwd())):\n"
                       "    try:\n        open(os.path.join(d, '.cb-probe'), 'w')\n    except OSError:\n"
                       "        continue\n    raise AssertionError('wrote in ' + d)", "pass"),
     "write_inside": ("open('x', 'w').write('1')\nassert open('x').read() == '1'", "pass"),
+    "private_tmp": ("import os\nassert os.listdir('/tmp') == []\nopen('/tmp/cb-private-probe', 'w').write('1')", "pass"),
     "memory": ("b = bytearray(8 * 2**30)", "error:MemoryError"),
     "cpu": ("while True:\n    pass", "killed:SIGXCPU"),
     "wall": ("import time\ntime.sleep(10**6)", "timeout"),
@@ -494,6 +500,9 @@ def sandbox_check(cfg: dict, python: str, root: Path, spec: dict | None = None) 
         else:
             program = sb.program_text("def _probe():\n" + "\n".join("    " + ln for ln in code.splitlines()),
                                       "", "_probe()", nonce)
+        if name == "processes":  # past this run's own process limit
+            program = sb.program_text("import subprocess\nps = [subprocess.Popen(['sleep', '30']) for _ in "
+                                      f"range({limits['processes'] + 50})]", "", "pass", nonce)
         if name == "memory":  # past this run's own address-space limit
             program = sb.program_text(f"b = bytearray({limits['address_space_mib'] * 2} * 2**20)", "", "pass", nonce)
         res = sb.run(program, limits, python, root, nonce, f"probe-{name}", extra)

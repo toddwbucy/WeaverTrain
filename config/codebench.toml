@@ -90,3 +90,70 @@ call = "check({entry_point})"
 # requires their canonical solution to still fail, so the defect stays the recorded one.
 [benchmarks.humanevalplus.exclude]
 "HumanEval/32" = "the test calls _poly(*candidate(*inp), inp): it unpacks the float that find_zero returns, so every solution raises TypeError (both the parquet and test.jsonl at d32357cf)"
+
+[benchmarks.bigcodebench-hard]
+# CB-BCB: BigCodeBench-Hard v0.1.4, 148 tasks (Todd's pick, 2026-12-19).
+snapshot = "bigcodebench-hard-2026-12-19"
+prompt_field = "complete_prompt"   # the "complete" split (the Planner's pick), as HumanEval+
+entry_point_field = "entry_point"
+test_field = "test"
+python_env = "WEAVER_TRAIN_CODEBENCH_BCB_ENV"   # CB-BCB-ENV, checked against its record first
+# The official harness's run (bigcodebench 09dd993f, eval/__init__.py unsafe_execute): the
+# TestCases suite; the task passes only if every test passes.
+call = """
+import unittest as _cb_unittest
+_cb_suite = _cb_unittest.TestLoader().loadTestsFromTestCase(TestCases)
+_cb_result = _cb_unittest.TestResult()
+_cb_suite.run(_cb_result)
+print("tests", _cb_result.testsRun, "failures", len(_cb_result.failures), "errors", len(_cb_result.errors))
+for _cb_t, _cb_tb in _cb_result.failures + _cb_result.errors:
+    print("FAILED", _cb_t.id(), _cb_tb.strip().splitlines()[-1][:300])
+assert _cb_result.wasSuccessful(), "a test failed"
+"""
+
+[benchmarks.bigcodebench-hard.env]
+# The official harness's variables (eval/utils.py), with matplotlib's headless backend.
+TZ = "UTC"
+TF_CPP_MIN_LOG_LEVEL = "3"
+TF_ENABLE_ONEDNN_OPTS = "0"
+MPLBACKEND = "Agg"
+
+[benchmarks.bigcodebench-hard.sandbox]
+wall_seconds = 240         # the official TIMEOUT_LIMIT per task
+cpu_seconds = 240
+address_space_mib = 30720  # the official max_as_limit, 30 GiB
+stack_mib = 10             # the official max_stack_limit
+processes = 1024           # threads count: tensorflow's pools pass 64; the official harness sets none
+
+[benchmarks.bigcodebench]
+# CB-BCB: the full BigCodeBench v0.1.4, 1140 tasks (the Planner's weekend note, 2026-12-19).
+snapshot = "bigcodebench-2026-12-19"
+prompt_field = "complete_prompt"   # the "complete" split (the Planner's pick), as HumanEval+
+entry_point_field = "entry_point"
+test_field = "test"
+python_env = "WEAVER_TRAIN_CODEBENCH_BCB_ENV"   # CB-BCB-ENV, checked against its record first
+# The official harness's run (bigcodebench 09dd993f, eval/__init__.py unsafe_execute): the
+# TestCases suite; the task passes only if every test passes.
+call = """
+import unittest as _cb_unittest
+_cb_suite = _cb_unittest.TestLoader().loadTestsFromTestCase(TestCases)
+_cb_result = _cb_unittest.TestResult()
+_cb_suite.run(_cb_result)
+print("tests", _cb_result.testsRun, "failures", len(_cb_result.failures), "errors", len(_cb_result.errors))
+for _cb_t, _cb_tb in _cb_result.failures + _cb_result.errors:
+    print("FAILED", _cb_t.id(), _cb_tb.strip().splitlines()[-1][:300])
+assert _cb_result.wasSuccessful(), "a test failed"
+"""
+
+[benchmarks.bigcodebench.env]
+TZ = "UTC"
+TF_CPP_MIN_LOG_LEVEL = "3"
+TF_ENABLE_ONEDNN_OPTS = "0"
+MPLBACKEND = "Agg"
+
+[benchmarks.bigcodebench.sandbox]
+wall_seconds = 240         # the official TIMEOUT_LIMIT per task
+cpu_seconds = 240
+address_space_mib = 30720  # the official max_as_limit, 30 GiB
+stack_mib = 10             # the official max_stack_limit
+processes = 1024           # threads count: tensorflow's pools pass 64; the official harness sets none
