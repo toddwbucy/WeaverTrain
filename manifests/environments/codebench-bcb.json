@@ -1,0 +1,15 @@
+{
+ "kind": "environment",
+ "name": "codebench-bcb",
+ "project": {
+  "pyproject.toml": "e7d7e803f66618dbcc665cc028348f5acb1b60c278cdfdc561801762ba824a08",
+  "uv.lock": "da3cc594b2deb80ebe75f173338410c4a754445215ee5b4860493d9db2a664c4",
+  ".python-version": "1c58b3ff4b6db18e1c50cad36ffb963bf3a14a5afa3b17c7f9fb79045803df8a"
+ },
+ "files": 42703,
+ "links": 1053,
+ "bytes": 2803063473,
+ "tree_hash": "af85ad6074eec8cc2bb958922f2b72b7fe6c45a15f1d9e0cc4fe42c631cf373c",
+ "listing_sha256": "1177a53091b691e397ea9e476320c21307edcf4503aac3d1c3c58f8dc067319f",
+ "created_at": "2026-12-19T16:48:06+00:00"
+}
