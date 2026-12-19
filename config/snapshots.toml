@@ -33,3 +33,13 @@ caveats = [
   "No task date field. HumanEval was published 2021-07 and HumanEval+ 2023-05, so every task predates the models' training cutoffs: contamination is not excluded, and only the agent-minus-baseline difference is read.",
   "Each test program merges the original HumanEval inputs and the EvalPlus inputs, with the expected outputs written in: one pass/fail per task, no base/plus split.",
 ]
+
+[snapshots."openai-humaneval-2026-12-19"]
+description = "HumanEval (OpenAI), all 164 problems with their original tests: the base tests beside humanevalplus-2026-12-19. s121 (docs/codebench-brief.md)."
+source = "openai-humaneval"
+files = ["openai_humaneval/*.parquet"]
+id_field = "task_id"
+frozen_on = "2026-12-19"
+caveats = [
+  "No task date field. Published 2021-07, so every task predates the models' training cutoffs: contamination is not excluded, and only the agent-minus-baseline difference is read.",
+]

@@ -1,0 +1,28 @@
+{
+  "kind": "snapshot",
+  "name": "openai-humaneval-2026-12-19",
+  "files": [
+    {
+      "path": "SNAPSHOT.json",
+      "size": 836,
+      "sha256": "bdccf7b1396ba7e3b7d8b19ed6c3db07f7fac6872c330da1b33a5bed99b15273",
+      "upstream": null
+    },
+    {
+      "path": "tasks.jsonl",
+      "size": 224647,
+      "sha256": "9a064f607d128e1f1bc0e1e172aecebc1a9a568988cad23e1f7054f527637e13",
+      "upstream": null
+    }
+  ],
+  "source": {
+    "from": "openai-humaneval",
+    "repo_id": "openai/openai_humaneval",
+    "revision": "7dce6050a7d6d172f3cc5c32aa97f52fa1a2e544"
+  },
+  "local_dir_name": "openai-humaneval-2026-12-19",
+  "schema": "weaver-train/tree-manifest/v1",
+  "created_at": "2026-12-19T16:30:44+00:00",
+  "tree_hash": "c233c12b68e02945a9f74c74c5fb9391a03346b74be565f21e191b436759bf16",
+  "total_bytes": 225483
+}
