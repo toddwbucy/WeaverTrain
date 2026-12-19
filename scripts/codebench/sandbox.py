@@ -6,7 +6,7 @@ The program runs as
         setpriv (every capability dropped, for good) --
         prlimit --as --cpu (soft:soft+5) --nproc --fsize --nofile --core=0 --  PYTHON -I -B program.py
 
-with an empty environment but PATH, HOME and TMPDIR (both the folder), LANG, PYTHONHASHSEED=0,
+with an empty environment but PATH, HOME (the folder), TMPDIR (the private /tmp), LANG, PYTHONHASHSEED=0,
 one BLAS thread and no visible GPU. stdin is empty; stdout and stderr go to files in the folder
 (capped by the file-size limit) and only their tails are kept. A program past the wall-clock
 cap is killed with its whole process group. The folder is deleted afterwards.
@@ -81,7 +81,7 @@ def command(limits: dict, python: str, work: Path) -> list[str]:
 
 def environment(work: Path, extra: dict | None = None) -> dict:
     """A benchmark's own variables first; the fixed ones below always win."""
-    return {**(extra or {}), "PATH": "/usr/bin:/bin", "HOME": str(work), "TMPDIR": str(work), "LANG": "C.UTF-8",
+    return {**(extra or {}), "PATH": "/usr/bin:/bin", "HOME": str(work), "TMPDIR": "/tmp", "LANG": "C.UTF-8",
             "PYTHONHASHSEED": "0", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
             "MKL_NUM_THREADS": "1", "CUDA_VISIBLE_DEVICES": ""}
 

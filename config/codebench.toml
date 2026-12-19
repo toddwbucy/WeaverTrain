@@ -157,3 +157,39 @@ cpu_seconds = 240
 address_space_mib = 30720  # the official max_as_limit, 30 GiB
 stack_mib = 10             # the official max_stack_limit
 processes = 1024           # threads count: tensorflow's pools pass 64; the official harness sets none
+
+[benchmarks.bigcodebench-hard.exclude]
+# CB-EXCLUDE: canonical solutions that fail in the sandbox (validated 2026-12-19, environment 5bbe84fd).
+"BigCodeBench/101" = "needs the network, which the sandbox has none of: fetches the Boston housing data from a live URL"
+"BigCodeBench/177" = "needs nltk data the environment lacks (punkt); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/590" = "needs the network, which the sandbox has none of: fetches en.wikibooks.org"
+"BigCodeBench/655" = "needs nltk data the environment lacks (stopwords); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/1012" = "needs the network, which the sandbox has none of: downloads from drive.google.com"
+"BigCodeBench/1040" = "needs the network, which the sandbox has none of: serves and connects over a real socket"
+
+[benchmarks.bigcodebench.exclude]
+# CB-EXCLUDE: canonical solutions that fail in the sandbox (validated 2026-12-19, environment 5bbe84fd).
+"BigCodeBench/101" = "needs the network, which the sandbox has none of: fetches the Boston housing data from a live URL"
+"BigCodeBench/177" = "needs nltk data the environment lacks (punkt); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/290" = "needs nltk data the environment lacks (stopwords); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/314" = "needs the network, which the sandbox has none of: makes a live HTTPS request"
+"BigCodeBench/332" = "needs nltk data the environment lacks (stopwords); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/334" = "needs nltk data the environment lacks (punkt); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/376" = "needs nltk data the environment lacks (stopwords); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/383" = "needs nltk data the environment lacks (TextBlob's corpora (nltk data)); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/590" = "needs the network, which the sandbox has none of: fetches en.wikibooks.org"
+"BigCodeBench/633" = "needs nltk data the environment lacks (stopwords); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/635" = "needs nltk data the environment lacks (stopwords); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/655" = "needs nltk data the environment lacks (stopwords); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/658" = "needs nltk data the environment lacks (stopwords); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/726" = "needs nltk data the environment lacks (words); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/734" = "needs nltk data the environment lacks (averaged_perceptron_tagger and punkt); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/806" = "needs nltk data the environment lacks (stopwords); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/808" = "needs nltk data the environment lacks (stopwords); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/849" = "needs nltk data the environment lacks (stopwords); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/940" = "needs nltk data the environment lacks (punkt); nltk downloads it at run time, and the sandbox has no network"
+"BigCodeBench/1005" = "needs the network, which the sandbox has none of: downloads a zip from a live URL"
+"BigCodeBench/1012" = "needs the network, which the sandbox has none of: downloads from drive.google.com"
+"BigCodeBench/1038" = "needs the network, which the sandbox has none of: opens a live socket server and client (times out with no network)"
+"BigCodeBench/1040" = "needs the network, which the sandbox has none of: serves and connects over a real socket"
+"BigCodeBench/1109" = "needs nltk data the environment lacks (punkt); nltk downloads it at run time, and the sandbox has no network"
