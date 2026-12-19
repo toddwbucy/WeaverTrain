@@ -537,7 +537,7 @@ Do not replace the record of the failure with a successful record.
 Record whether the seed check and joint token check are complete.
 Keep their later results in a different record.
 
-Use a new deposit in `weaver-testing/` with a README and `SHA256SUMS`.
+Use a new deposit on the shared bulk store with a README and `SHA256SUMS`.
 Keep inputs, accepted pairs, repair records, plans, outputs, adapters and logs outside
 git.
 The repository report contains measurements, limits and hashes only.

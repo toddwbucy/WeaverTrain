@@ -337,7 +337,7 @@ procedures that are the same. The sign test measures the error that comes from a
 
 **RUN-OUTPUT.** Each procedure writes to a new directory that is not in the model tree, as
 the trainer makes sure. Put the adapters, the data records and the score files in a
-directory in `weaver-testing/` on the `shared bulk store`. Add a `SHA256SUMS` file and
+directory on the `shared bulk store`. Add a `SHA256SUMS` file and
 a README. Only the result note goes into git.
 
 ## 6. The score script for the held-out set
@@ -539,8 +539,8 @@ free. It uses the Nemotron-3-Nano-4B GGUF and a render-only data record
 This step shows that the method operates. Only this machine can show it for the 30B
 A3B model.
 
-**RECONCILE-RECORD.** Each RECONCILE step has one directory in `weaver-testing/` on
-the `shared bulk store`. Its name is `lora-reconcile-<date>-<model>-<first 8 of the adapter
+**RECONCILE-RECORD.** Each RECONCILE step has one directory on the
+`shared bulk store`. Its name is `lora-reconcile-<date>-<model>-<first 8 of the adapter
 sha256>`. For RECONCILE-EARLY, the last part of the name is `none`. The directory has
 a `SHA256SUMS` file and a README, as in RUN-OUTPUT. It holds these items:
 
