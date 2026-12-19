@@ -595,7 +595,10 @@ def record(rep: dict, run: dict, pass_metas: list[dict]) -> dict:
             "decode": m0["decode"], "thinking": m0["thinking"], "prompt": m0["prompt"],
             "cards": [{"card": c["card"], "bus": c["bus"], "device_line": (c.get("server") or {}).get("device_line")}
                       for c in m0["cards"]],
-            "code": [m["code"] for m in pass_metas], "programs": run.get("programs"), "sandbox": run.get("sandbox"),
+            "code": [m["code"] for m in pass_metas],
+            # The code that scored each pass, which may be later than the code that generated it.
+            "score_code": [(m.get("score") or {}).get("code") for m in pass_metas],
+            "programs": run.get("programs"), "sandbox": run.get("sandbox"),
             "validate": rep["validate"], "passes": rep["passes"], "determinism": rep.get("determinism"),
             "per_task": rep["per_task"]}
 
