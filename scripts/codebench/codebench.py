@@ -304,7 +304,7 @@ def call(srv, cfg: dict, user: str) -> dict:
         r = srv.post("/completion", {"prompt": prompt, "n_predict": ts["budget"], "temperature": d["temperature"],
                                      "top_k": d["top_k"], "samplers": d["samplers"],
                                      "seed": cfg["server"]["seed"], "cache_prompt": False,
-                                     "n_probs": 0, "stream": False})
+                                     "n_probs": 0, "stream": False, "return_tokens": True})
     except urllib.error.HTTPError as e:
         r = srv.reply_parse_fault(e, log_at, n_prompt, ts["budget"])
     tm = r.get("timings") or {}
@@ -316,7 +316,8 @@ def call(srv, cfg: dict, user: str) -> dict:
     require(tm.get("prompt_n") == n_prompt,
             f"CB-CALL: the server reused {n_prompt - (tm.get('prompt_n') or 0)} cached tokens")
     answer, thinking, fault = split_thinking(cfg, content)
-    rec.update({"content": content, "answer": answer, "thinking_chars": len(thinking) if thinking else 0})
+    rec.update({"content": content, "answer": answer, "thinking_chars": len(thinking) if thinking else 0,
+                "tokens": r.get("tokens") if isinstance(r.get("tokens"), list) else None})
     if fault:
         return {**rec, "failed": True, "reason": fault}
     if r.get("stop_type") != "eos":
@@ -346,13 +347,44 @@ def buses() -> list[str]:
     return out
 
 
+def card_order(bus_list: list[str], pass_no: int) -> list[str]:
+    """CB-CARDS: pass k runs with the card list turned by k-1, so with two cards every repeat pass
+    runs each problem on the other card from pass 1 (Todd, 2026-12-19). The determinism check then
+    compares the two cards, not one card with itself."""
+    s = (pass_no - 1) % len(bus_list)
+    return bus_list[s:] + bus_list[:s]
+
+
+def host_buses() -> dict[str, str]:
+    """The host's bus id of each guest bus, from WEAVER_TRAIN_CODEBENCH_HOST_BUSES ("guest=host,...").
+    The guest cannot see it; without the mapping it is recorded as unknown."""
+    raw = os.environ.get("WEAVER_TRAIN_CODEBENCH_HOST_BUSES", "")
+    return dict(x.strip().split("=", 1) for x in raw.split(",") if "=" in x)
+
+
+def card_identity(bus_list: list[str]) -> dict[str, dict]:
+    """CB-CARDS: each card as the guest sees it (bus, nvidia-smi index, serial, UUID) and its host bus."""
+    out = subprocess.run(["nvidia-smi", "--query-gpu=index,pci.bus_id,serial,uuid,name", "--format=csv,noheader"],
+                         capture_output=True, text=True, check=True).stdout
+    seen = {}
+    for line in out.strip().splitlines():
+        idx, bus, serial, uuid, name = [x.strip() for x in line.split(",")]
+        seen[bus.upper()] = {"guest_bus": bus, "guest_index": int(idx), "serial": serial, "uuid": uuid, "name": name}
+    hb = {k.upper(): v for k, v in host_buses().items()}
+    facts = {}
+    for b in bus_list:
+        require(b.upper() in seen, f"CB-CARDS: no card on bus {b}")
+        facts[b] = {**seen[b.upper()], "host_bus": hb.get(b.upper())}
+    return facts
+
+
 def shards(tasks: list[dict], n: int) -> list[list[dict]]:
     """Task i goes to card i mod n."""
     return [tasks[i::n] for i in range(n)]
 
 
 def generate_shard(make_server, cfg: dict, spec: dict, tasks: list[dict], bus: str, out: Path, k: int,
-                   stop: threading.Event) -> dict:
+                   stop: threading.Event, ident: dict | None = None) -> dict:
     path, log = out / f"replies.card{k}.jsonl", out / f"server.card{k}.log"
     with make_server(bus, log) as srv, open(path, "x", encoding="utf-8") as f:
         facts = getattr(srv, "start_facts", {})
@@ -360,14 +392,15 @@ def generate_shard(make_server, cfg: dict, spec: dict, tasks: list[dict], bus: s
             if stop.is_set():
                 break
             res = call(srv, cfg, user_message(cfg, spec, t))
-            f.write(json.dumps({"task_id": t["task_id"], "card": k, "bus": bus, **res},
+            f.write(json.dumps({"task_id": t["task_id"], "card": k, "bus": bus,
+                                "guest_index": (ident or {}).get("guest_index"), **res},
                                ensure_ascii=False, sort_keys=True) + "\n")
             f.flush()
-    return {"card": k, "bus": bus, "tasks": len(tasks), "server": facts}
+    return {"card": k, "bus": bus, "tasks": len(tasks), "server": facts, "identity": ident}
 
 
 def generate(cfg: dict, bench: str, out: Path, make_server, bus_list: list[str], base_facts: dict,
-             tasks: list[dict], snap: dict) -> dict:
+             tasks: list[dict], snap: dict, identity: dict | None = None, card_shift: int = 0) -> dict:
     """CB-CALL over all cards at once; writes replies.jsonl (sorted by task_id) and pass.json."""
     spec = bench_spec(cfg, bench)
     require(think_settings(cfg)["on"] is bool(cfg["decode"]["enable_thinking"]), "CB-THINK: bad pick")
@@ -375,11 +408,11 @@ def generate(cfg: dict, bench: str, out: Path, make_server, bus_list: list[str],
     meta = {"step": "generate", "bench": bench, "snapshot": snap, "engine": cfg["engine"],
             "build_caveat": cfg["build_caveat"], "base": base_facts, "server": cfg["server"],
             "decode": cfg["decode"], "thinking": think_settings(cfg), "prompt": cfg["prompt"],
-            "buses": bus_list, "code": code_identity(), "started_at": now()}
+            "buses": bus_list, "card_shift": card_shift, "code": code_identity(), "started_at": now()}
     t0 = time.time()
     stop = threading.Event()
     with concurrent.futures.ThreadPoolExecutor(len(bus_list)) as ex:
-        futs = [ex.submit(generate_shard, make_server, cfg, spec, part, bus, out, k, stop)
+        futs = [ex.submit(generate_shard, make_server, cfg, spec, part, bus, out, k, stop, (identity or {}).get(bus))
                 for k, (bus, part) in enumerate(zip(bus_list, shards(tasks, len(bus_list))))]
         cards, errors = [], []
         for fu in futs:
@@ -562,7 +595,8 @@ def pass_summary(cfg: dict, out: Path, k: int) -> dict:
             "replies_sha256": meta["replies_sha256"], "scores_sha256": sha256_file(p / "scores.jsonl"),
             "per_task": {r["task_id"]: [r["status"], r["base_status"]] if "base_status" in r else r["status"]
                          for r in scores},
-            "replies": {t: sha256_text(r.get("content") or "") for t, r in replies.items()}}
+            "replies": {t: sha256_text(r.get("content") or "") for t, r in replies.items()},
+            "cards": {t: {"bus": r.get("bus"), "guest_index": r.get("guest_index")} for t, r in replies.items()}}
 
 
 def report(cfg: dict, out: Path) -> dict:
@@ -570,11 +604,14 @@ def report(cfg: dict, out: Path) -> dict:
     ks = sorted(int(p.name.split("-")[1]) for p in out.glob("pass-*") if (p / "scores.jsonl").exists())
     require(ks, "CB-REPORT: no scored pass")
     passes = [pass_summary(cfg, out, k) for k in ks]
+    fill_guest_index(passes)
     rep = {"run": out.name, "bench": run["bench"], "snapshot": run["snapshot"], "engine": cfg["engine"],
            "excluded": bench_spec(cfg, run["bench"]).get("exclude", {}),
            "build_caveat": cfg["build_caveat"], "validate": run.get("validate"), "sandbox": run.get("sandbox"),
-           "passes": [{k: v for k, v in p.items() if k not in ("per_task", "replies")} for p in passes],
-           "per_task": {t: [p["per_task"][t] for p in passes] for t in passes[0]["per_task"]}}
+           "passes": [{k: v for k, v in p.items() if k not in ("per_task", "replies", "cards")} for p in passes],
+           "per_task": {t: [p["per_task"][t] for p in passes] for t in passes[0]["per_task"]},
+           # CB-CARDS: the card (guest bus, guest index) that ran each problem in each pass
+           "task_cards": {t: [p["cards"].get(t) for p in passes] for t in passes[0]["per_task"]}}
     if len(passes) > 1:
         a, b = passes[0], passes[1]
         same = sum(a["replies"][t] == b["replies"].get(t) for t in a["replies"])
@@ -582,7 +619,53 @@ def report(cfg: dict, out: Path) -> dict:
                               "identical_replies": same,
                               "identical_files": a["replies_sha256"] == b["replies_sha256"],
                               "status_changes": sorted(t for t in a["per_task"] if a["per_task"][t] != b["per_task"].get(t))}
+        rep["determinism"].update(cross_card(out, a, b))
     return rep
+
+
+def fill_guest_index(passes: list[dict]) -> None:
+    """A pass from before CB-CARDS records each problem's bus but not its guest index: look it up by
+    bus now, and say so."""
+    missing = {c["bus"] for p in passes for c in p["cards"].values() if c.get("guest_index") is None and c.get("bus")}
+    if not missing:
+        return
+    try:
+        ident = card_identity(sorted(missing))
+    except (OSError, subprocess.CalledProcessError, BenchError):
+        return
+    for p in passes:
+        for c in p["cards"].values():
+            if c.get("guest_index") is None and c.get("bus") in ident:
+                c.update(guest_index=ident[c["bus"]]["guest_index"], looked_up=True)
+
+
+def first_difference(x: dict, y: dict) -> dict:
+    """Where two replies part: the first differing token when both carry their token ids, and the
+    first differing character always."""
+    cx, cy = x.get("content") or "", y.get("content") or ""
+    c = next((i for i, (p, q) in enumerate(zip(cx, cy)) if p != q), min(len(cx), len(cy)))
+    out = {"first_char": c, "context": [cx[max(0, c - 40):c + 40], cy[max(0, c - 40):c + 40]]}
+    tx, ty = x.get("tokens"), y.get("tokens")
+    if isinstance(tx, list) and isinstance(ty, list):
+        k = next((i for i, (p, q) in enumerate(zip(tx, ty)) if p != q), min(len(tx), len(ty)))
+        out.update({"first_token": k, "token_ids": [tx[k] if k < len(tx) else None, ty[k] if k < len(ty) else None]})
+    else:
+        out["first_token"] = None  # a pass from before token capture (2026-12-19)
+    return out
+
+
+def cross_card(out: Path, a: dict, b: dict) -> dict:
+    """CB-CARDS: how many problems ran on another card in the repeat pass, and every reply that
+    differs, with where it parts. A difference is a finding, not a fault."""
+    moved = sorted(t for t in a["cards"] if b["cards"].get(t) and a["cards"][t]["bus"] != b["cards"][t]["bus"])
+    differ = sorted(t for t in a["replies"] if t in b["replies"] and a["replies"][t] != b["replies"][t])
+    ra = {r["task_id"]: r for r in read_jsonl(out / f"pass-{a['pass']}" / "replies.jsonl")} if differ else {}
+    rb = {r["task_id"]: r for r in read_jsonl(out / f"pass-{b['pass']}" / "replies.jsonl")} if differ else {}
+    return {"other_card": len(moved),
+            "card_swap": ("every problem ran on the other card" if len(moved) == len(a["cards"])
+                          else "both passes ran on the same cards" if not moved else f"{len(moved)} problems moved"),
+            "differing": [{"task_id": t, "buses": [a["cards"][t]["bus"], b["cards"][t]["bus"]],
+                           **first_difference(ra[t], rb[t])} for t in differ]}
 
 
 def record(rep: dict, run: dict, pass_metas: list[dict]) -> dict:
@@ -593,14 +676,16 @@ def record(rep: dict, run: dict, pass_metas: list[dict]) -> dict:
             "server": {k: m0["server"][k] for k in ("version", "build_info", "context", "flags", "cache_off_flags",
                                                     "seed")},
             "decode": m0["decode"], "thinking": m0["thinking"], "prompt": m0["prompt"],
-            "cards": [{"card": c["card"], "bus": c["bus"], "device_line": (c.get("server") or {}).get("device_line")}
-                      for c in m0["cards"]],
+            "cards": [[{"card": c["card"], "bus": c["bus"], "identity": c.get("identity"),
+                        "device_line": (c.get("server") or {}).get("device_line")} for c in m["cards"]]
+                      for m in pass_metas],
+            "card_shift": [m.get("card_shift", 0) for m in pass_metas],
             "code": [m["code"] for m in pass_metas],
             # The code that scored each pass, which may be later than the code that generated it.
             "score_code": [(m.get("score") or {}).get("code") for m in pass_metas],
             "programs": run.get("programs"), "sandbox": run.get("sandbox"),
             "validate": rep["validate"], "passes": rep["passes"], "determinism": rep.get("determinism"),
-            "per_task": rep["per_task"]}
+            "per_task": rep["per_task"], "task_cards": rep.get("task_cards")}
 
 
 # ------------------------------------------------------------------ main
@@ -687,8 +772,10 @@ def main(argv=None) -> int:
             run = update_run(out, thinking=a.thinking)
             cfg = with_thinking(cfg, a.thinking == "on")
             base, facts = base_model(cfg)
-            meta = generate(cfg, a.bench, out / f"pass-{a.pass_no}", real_server_factory(cfg, base), buses(),
-                            facts, split_excluded(spec, tasks)[0], snap)
+            order = card_order(buses(), a.pass_no)
+            meta = generate(cfg, a.bench, out / f"pass-{a.pass_no}", real_server_factory(cfg, base), order,
+                            facts, split_excluded(spec, tasks)[0], snap, card_identity(order),
+                            (a.pass_no - 1) % len(order))
             print(json.dumps({k: meta[k] for k in ("seconds", "replies_sha256")}))
         elif a.step == "score":
             p = out / f"pass-{a.pass_no}"

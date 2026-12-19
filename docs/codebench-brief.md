@@ -234,6 +234,21 @@ replies.
 - **The time a pass takes:** with thinking off, about 40 minutes for HumanEval+ on the two A6000s
   (measured: a mean of about 530 new tokens, 25 s per task per card), plus a few minutes to score.
 
+**CB-CARDS.** From configuration 2's repeat pass on, every repeat pass runs with the card split
+turned. Pass k takes the card list turned by k-1, so with two cards each problem runs on the other
+card from its first pass. This was Todd's request (2026-12-19). The determinism check then shows
+that the two A6000s give the same replies, not only that one card repeats itself.
+- **What each pass records:** each card's guest bus, guest nvidia-smi index, serial and UUID, and
+  its host bus. The guest cannot see the host bus, so it is recorded only when
+  `WEAVER_TRAIN_CODEBENCH_HOST_BUSES` gives the mapping (`guest=host,...`), and is otherwise empty.
+  The serial and UUID tie each record to the physical card either way.
+- **What each reply records:** its card, and from 2026-12-19 its generated token ids.
+- **The report:** it says how many problems ran on another card, and lists every reply that
+  differs, with its first differing token, or its first differing character for a pass from
+  before token capture.
+- **A reply that differs between the cards is a finding, not a fault.** The run goes on.
+- **Configuration 1** ran both passes on the same cards. Its record says so and it is not rerun.
+
 **CB-RECORD.** What is kept, and where.
 - **Run store:** `$WEAVER_TRAIN_CODEBENCH_STORE/<run>/`, not in git. It holds:
   - `RUN.json`: validation, sandbox probes and program versions;

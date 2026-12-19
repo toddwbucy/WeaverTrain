@@ -151,7 +151,8 @@ class StubServer:
             n = len(body["prompt"]) // 4
             if self.fail_on and self.fail_on in body["prompt"]:
                 raise RuntimeError("card fell over")
-            return {"content": self.content, "stop_type": self.stop, "truncated": False,
+            assert body["return_tokens"] is True
+            return {"content": self.content, "stop_type": self.stop, "truncated": False, "tokens": [1, 2, 3],
                     "timings": {"prompt_n": n - self.reuse, "predicted_n": 20, "prompt_ms": 5.0, "predicted_ms": 100.0}}
         raise AssertionError(path)
 
@@ -408,3 +409,42 @@ def test_run_names_are_plain():
     for bad in ("", "../x", "a/b", ".hidden"):
         with pytest.raises(cb.BenchError):
             cb.run_dir(bad)
+
+
+def test_repeat_passes_turn_the_cards():
+    assert cb.card_order(["bus-a", "bus-b"], 1) == ["bus-a", "bus-b"]
+    assert cb.card_order(["bus-a", "bus-b"], 2) == ["bus-b", "bus-a"]
+    assert cb.card_order(["bus-a", "bus-b"], 3) == ["bus-a", "bus-b"]
+    assert cb.card_order(["bus-a"], 2) == ["bus-a"]
+
+
+def test_generate_records_each_card_and_its_tokens(tmp_path):
+    ident = {"bus-a": {"guest_index": 0, "guest_bus": "bus-a"}, "bus-b": {"guest_index": 1, "guest_bus": "bus-b"}}
+    order = cb.card_order(["bus-a", "bus-b"], 2)
+    meta = cb.generate(CFG, "humanevalplus", tmp_path / "pass-2", lambda bus, log: StubServer(tmp_path), order,
+                       {}, tasks(4), {}, ident, 1)
+    rows = {r["task_id"]: r for r in cb.read_jsonl(tmp_path / "pass-2" / "replies.jsonl")}
+    assert rows["Toy/0"]["bus"] == "bus-b" and rows["Toy/0"]["guest_index"] == 1  # pass 1 ran it on bus-a
+    assert rows["Toy/1"]["bus"] == "bus-a" and rows["Toy/1"]["guest_index"] == 0
+    assert rows["Toy/0"]["tokens"] == [1, 2, 3]
+    assert meta["card_shift"] == 1 and meta["cards"][0]["identity"]["guest_index"] == 1
+
+
+def test_report_compares_the_cards_and_finds_the_first_differing_token(tmp_path):
+    out = fake_run(tmp_path, {1: {"A/0": "pass", "A/1": "pass"}, 2: {"A/0": "pass", "A/1": "pass"}})
+    for k, buses in ((1, ("b0", "b1")), (2, ("b1", "b0"))):
+        p = out / f"pass-{k}"
+        rows = cb.read_jsonl(p / "replies.jsonl")
+        for r, bus in zip(rows, buses):
+            r.update(bus=bus, guest_index=int(bus[1]), tokens=[5, 6, 7])
+        rows[1].update(content="reply A/1 pasz" if k == 2 else rows[1]["content"],
+                       tokens=[5, 6, 9] if k == 2 else [5, 6, 7])
+        (p / "replies.jsonl").unlink()
+        cb.write_jsonl(p / "replies.jsonl", rows)
+    rep = cb.report(CFG, out)
+    d = rep["determinism"]
+    assert d["other_card"] == 2 and d["card_swap"] == "every problem ran on the other card"
+    assert [x["task_id"] for x in d["differing"]] == ["A/1"]
+    assert d["differing"][0]["first_token"] == 2 and d["differing"][0]["token_ids"] == [7, 9]
+    assert d["differing"][0]["first_char"] == len("reply A/1 pas") and d["differing"][0]["buses"] == ["b1", "b0"]
+    assert rep["task_cards"]["A/0"] == [{"bus": "b0", "guest_index": 0}, {"bus": "b1", "guest_index": 1}]
