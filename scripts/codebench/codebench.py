@@ -471,6 +471,13 @@ PROBES = {
     "wall": ("import time\ntime.sleep(10**6)", "timeout"),
     "processes": ("import subprocess\nps = [subprocess.Popen(['sleep', '30']) for _ in range(200)]",
                   "error:BlockingIOError"),
+    "no_capabilities": ("caps = [ln for ln in open('/proc/self/status') if ln.startswith(('CapEff', 'CapPrm', 'CapBnd'))]\n"
+                        "assert all(ln.split()[1] == '0000000000000000' for ln in caps), caps", "pass"),
+    "remount": ("import ctypes, os\nlibc = ctypes.CDLL(None, use_errno=True)\n"
+                "for point in (b'/', os.path.dirname(os.getcwd()).encode()):\n"
+                "    rc = libc.mount(b'none', point, None, 0x20 | 0x1000, None)  # MS_REMOUNT | MS_BIND, rw\n"
+                "    assert rc != 0, 'remounted ' + point.decode()\n"
+                "assert libc.umount2(b'/tmp', 0) != 0, 'unmounted the private /tmp'", "pass"),
     "gpu_hidden": ("import os\nassert os.environ.get('CUDA_VISIBLE_DEVICES') == ''", "pass"),
     "fail": ("assert 1 == 2", "fail"),
     "syntax": ("def (:", "error:SyntaxError"),

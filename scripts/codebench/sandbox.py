@@ -3,6 +3,7 @@
 The program runs as
 
     unshare -r -n -m -p -f --mount-proc --kill-child  /usr/bin/python3 -I sandbox_init.py WORK --
+        setpriv (every capability dropped, for good) --
         prlimit --as --cpu (soft:soft+5) --nproc --fsize --nofile --core=0 --  PYTHON -I -B program.py
 
 with an empty environment but PATH, HOME and TMPDIR (both the folder), LANG, PYTHONHASHSEED=0,
@@ -33,6 +34,13 @@ INIT = HERE / "sandbox_init.py"
 SYSTEM_PYTHON = "/usr/bin/python3"
 SANDBOX_REFUSED = 9
 TAIL = 2000
+# The program is root of its user namespace, and with that namespace's capabilities it could undo
+# the read-only mounts (found 2026-12-19: `mount -o remount,bind,rw` wrote on the host). So it runs
+# with every capability gone and no way back: an empty bounding set, no inheritable or ambient
+# capabilities, no_new_privs, and securebits that stop root regaining them on exec.
+DROP_CAPS = ["/usr/bin/setpriv", "--no-new-privs",
+             "--securebits=+noroot,+noroot_locked,+no_setuid_fixup,+no_setuid_fixup_locked,+keep_caps_locked",
+             "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all", "--"]
 
 RUNNER = """import sys as _cb_sys
 import types as _cb_types
@@ -63,6 +71,7 @@ def command(limits: dict, python: str, work: Path) -> list[str]:
     mib = 2**20
     return ["unshare", "-r", "-n", "-m", "-p", "-f", "--mount-proc", "--kill-child",
             SYSTEM_PYTHON, "-I", str(INIT), str(work), "--",
+            *DROP_CAPS,
             "/usr/bin/prlimit", f"--as={limits['address_space_mib'] * mib}", f"--cpu={limits['cpu_seconds']}:{limits['cpu_seconds'] + 5}",
             f"--nproc={limits['processes']}", f"--fsize={limits['file_size_mib'] * mib}",
             f"--nofile={limits['open_files']}", "--core=0",
