@@ -249,6 +249,12 @@ that the two A6000s give the same replies, not only that one card repeats itself
 - **A reply that differs between the cards is a finding, not a fault.** The run goes on.
 - **Configuration 1** ran both passes on the same cards. Its record says so and it is not rerun.
 
+**CB-SUBSET.** A repeat pass may cover only the problems that are also in another benchmark's
+snapshot (`generate --subset BENCH`). Configuration 6, full BigCodeBench with thinking on, repeats
+only the Hard problems, as Todd picked (2026-12-19). That is 142 problems: the 148 Hard tasks less
+the 6 excluded, with prompts identical in both snapshots. The determinism check, the scores and
+the record cover the problems both passes ran.
+
 **CB-RECORD.** What is kept, and where.
 - **Run store:** `$WEAVER_TRAIN_CODEBENCH_STORE/<run>/`, not in git. It holds:
   - `RUN.json`: validation, sandbox probes and program versions;

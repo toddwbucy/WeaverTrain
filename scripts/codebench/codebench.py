@@ -400,7 +400,8 @@ def generate_shard(make_server, cfg: dict, spec: dict, tasks: list[dict], bus: s
 
 
 def generate(cfg: dict, bench: str, out: Path, make_server, bus_list: list[str], base_facts: dict,
-             tasks: list[dict], snap: dict, identity: dict | None = None, card_shift: int = 0) -> dict:
+             tasks: list[dict], snap: dict, identity: dict | None = None, card_shift: int = 0,
+             subset: dict | None = None) -> dict:
     """CB-CALL over all cards at once; writes replies.jsonl (sorted by task_id) and pass.json."""
     spec = bench_spec(cfg, bench)
     require(think_settings(cfg)["on"] is bool(cfg["decode"]["enable_thinking"]), "CB-THINK: bad pick")
@@ -408,7 +409,8 @@ def generate(cfg: dict, bench: str, out: Path, make_server, bus_list: list[str],
     meta = {"step": "generate", "bench": bench, "snapshot": snap, "engine": cfg["engine"],
             "build_caveat": cfg["build_caveat"], "base": base_facts, "server": cfg["server"],
             "decode": cfg["decode"], "thinking": think_settings(cfg), "prompt": cfg["prompt"],
-            "buses": bus_list, "card_shift": card_shift, "code": code_identity(), "started_at": now()}
+            "buses": bus_list, "card_shift": card_shift, "subset": subset, "code": code_identity(),
+            "started_at": now()}
     t0 = time.time()
     stop = threading.Event()
     with concurrent.futures.ThreadPoolExecutor(len(bus_list)) as ex:
@@ -609,16 +611,17 @@ def report(cfg: dict, out: Path) -> dict:
            "excluded": bench_spec(cfg, run["bench"]).get("exclude", {}),
            "build_caveat": cfg["build_caveat"], "validate": run.get("validate"), "sandbox": run.get("sandbox"),
            "passes": [{k: v for k, v in p.items() if k not in ("per_task", "replies", "cards")} for p in passes],
-           "per_task": {t: [p["per_task"][t] for p in passes] for t in passes[0]["per_task"]},
+           "per_task": {t: [p["per_task"].get(t) for p in passes] for t in passes[0]["per_task"]},
            # CB-CARDS: the card (guest bus, guest index) that ran each problem in each pass
            "task_cards": {t: [p["cards"].get(t) for p in passes] for t in passes[0]["per_task"]}}
     if len(passes) > 1:
         a, b = passes[0], passes[1]
-        same = sum(a["replies"][t] == b["replies"].get(t) for t in a["replies"])
-        rep["determinism"] = {"passes": [a["pass"], b["pass"]], "tasks": len(a["replies"]),
+        common = [t for t in a["replies"] if t in b["replies"]]  # CB-SUBSET: a repeat may cover fewer
+        same = sum(a["replies"][t] == b["replies"][t] for t in common)
+        rep["determinism"] = {"passes": [a["pass"], b["pass"]], "tasks": len(common),
                               "identical_replies": same,
                               "identical_files": a["replies_sha256"] == b["replies_sha256"],
-                              "status_changes": sorted(t for t in a["per_task"] if a["per_task"][t] != b["per_task"].get(t))}
+                              "status_changes": sorted(t for t in common if a["per_task"][t] != b["per_task"].get(t))}
         rep["determinism"].update(cross_card(out, a, b))
     return rep
 
@@ -657,12 +660,13 @@ def first_difference(x: dict, y: dict) -> dict:
 def cross_card(out: Path, a: dict, b: dict) -> dict:
     """CB-CARDS: how many problems ran on another card in the repeat pass, and every reply that
     differs, with where it parts. A difference is a finding, not a fault."""
-    moved = sorted(t for t in a["cards"] if b["cards"].get(t) and a["cards"][t]["bus"] != b["cards"][t]["bus"])
+    both = [t for t in a["cards"] if t in b["cards"]]
+    moved = sorted(t for t in both if a["cards"][t]["bus"] != b["cards"][t]["bus"])
     differ = sorted(t for t in a["replies"] if t in b["replies"] and a["replies"][t] != b["replies"][t])
     ra = {r["task_id"]: r for r in read_jsonl(out / f"pass-{a['pass']}" / "replies.jsonl")} if differ else {}
     rb = {r["task_id"]: r for r in read_jsonl(out / f"pass-{b['pass']}" / "replies.jsonl")} if differ else {}
     return {"other_card": len(moved),
-            "card_swap": ("every problem ran on the other card" if len(moved) == len(a["cards"])
+            "card_swap": ("every problem ran on the other card" if len(moved) == len(both)
                           else "both passes ran on the same cards" if not moved else f"{len(moved)} problems moved"),
             "differing": [{"task_id": t, "buses": [a["cards"][t]["bus"], b["cards"][t]["bus"]],
                            **first_difference(ra[t], rb[t])} for t in differ]}
@@ -680,6 +684,7 @@ def record(rep: dict, run: dict, pass_metas: list[dict]) -> dict:
                         "device_line": (c.get("server") or {}).get("device_line")} for c in m["cards"]]
                       for m in pass_metas],
             "card_shift": [m.get("card_shift", 0) for m in pass_metas],
+            "subset": [m.get("subset") for m in pass_metas],
             "code": [m["code"] for m in pass_metas],
             # The code that scored each pass, which may be later than the code that generated it.
             "score_code": [(m.get("score") or {}).get("code") for m in pass_metas],
@@ -715,6 +720,8 @@ def main(argv=None) -> int:
     ap.add_argument("--pass", dest="pass_no", type=int, default=1)
     ap.add_argument("--record", help="write manifests/measurements/<NAME>.json (report only)")
     ap.add_argument("--thinking", choices=["off", "on"], help="generate only: the run's pick, fixed at its first pass")
+    ap.add_argument("--subset", help="generate only, a repeat pass: only the problems also in this benchmark's snapshot "
+                                     "(CB-SUBSET; configuration 6 repeats only the Hard tasks)")
     a = ap.parse_args(argv)
     cfg = load_config()
     out = run_dir(a.run)
@@ -773,9 +780,16 @@ def main(argv=None) -> int:
             cfg = with_thinking(cfg, a.thinking == "on")
             base, facts = base_model(cfg)
             order = card_order(buses(), a.pass_no)
+            todo, subset = split_excluded(spec, tasks)[0], None
+            if a.subset:
+                require(a.pass_no > 1, "CB-SUBSET: a first pass covers every problem")
+                sub_tasks, sub_snap = load_tasks(cfg, a.subset)
+                ids = {t["task_id"] for t in sub_tasks}
+                todo = [t for t in todo if t["task_id"] in ids]
+                require(todo, f"CB-SUBSET: {a.subset} shares no problem with {a.bench}")
+                subset = {"bench": a.subset, "snapshot": sub_snap, "tasks": len(todo)}
             meta = generate(cfg, a.bench, out / f"pass-{a.pass_no}", real_server_factory(cfg, base), order,
-                            facts, split_excluded(spec, tasks)[0], snap, card_identity(order),
-                            (a.pass_no - 1) % len(order))
+                            facts, todo, snap, card_identity(order), (a.pass_no - 1) % len(order), subset)
             print(json.dumps({k: meta[k] for k in ("seconds", "replies_sha256")}))
         elif a.step == "score":
             p = out / f"pass-{a.pass_no}"
@@ -784,6 +798,10 @@ def main(argv=None) -> int:
             res = sandbox_check(cfg, python, scratch, spec)
             replies = {r["task_id"]: r for r in read_jsonl(p / "replies.jsonl")}
             scored, _ = split_excluded(spec, tasks)
+            sub = json.loads((p / "pass.json").read_text(encoding="utf-8")).get("subset")
+            if sub:  # CB-SUBSET: the pass covers only these problems
+                ids = {t["task_id"] for t in load_tasks(cfg, sub["bench"])[0]}
+                scored = [t for t in scored if t["task_id"] in ids]
             require(sorted(replies) == sorted(t["task_id"] for t in scored), "CB-SCORE: the replies are not the scored tasks")
             rows = score_all(cfg, spec, scored, replies, python, scratch)
             write_jsonl(p / "scores.jsonl", rows)

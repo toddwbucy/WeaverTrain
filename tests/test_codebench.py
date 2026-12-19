@@ -448,3 +448,12 @@ def test_report_compares_the_cards_and_finds_the_first_differing_token(tmp_path)
     assert d["differing"][0]["first_token"] == 2 and d["differing"][0]["token_ids"] == [7, 9]
     assert d["differing"][0]["first_char"] == len("reply A/1 pas") and d["differing"][0]["buses"] == ["b1", "b0"]
     assert rep["task_cards"]["A/0"] == [{"bus": "b0", "guest_index": 0}, {"bus": "b1", "guest_index": 1}]
+
+
+def test_report_takes_a_repeat_pass_over_fewer_problems(tmp_path):
+    out = fake_run(tmp_path, {1: {"A/0": "pass", "A/1": "fail", "A/2": "pass"}, 2: {"A/1": "fail"}})
+    rep = cb.report(CFG, out)
+    d = rep["determinism"]
+    assert d["tasks"] == 1 and d["identical_replies"] == 1 and d["status_changes"] == []
+    assert rep["per_task"]["A/0"] == ["pass", None] and rep["per_task"]["A/1"] == ["fail", "fail"]
+    assert rep["passes"][1]["pass_at_1"] == 0.0
