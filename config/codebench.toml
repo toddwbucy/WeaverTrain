@@ -1,0 +1,85 @@
+# s121 (docs/codebench-brief.md): the coding agent's baseline. The base model, headless, on a
+# Python benchmark scored by its own tests. Locations come from .env only:
+# WEAVER_TRAIN_GGUF_CUDA_TOOLCHAIN (the s80 CUDA build), WEAVER_TRAIN_DERIVED_STORE (the sealed
+# Q8_0), WEAVER_TRAIN_SNAPSHOT_STORE, WEAVER_TRAIN_CODEBENCH_STORE (run records) and
+# WEAVER_TRAIN_CODEBENCH_GPU_BUSES (the cards, by PCI bus, comma-separated).
+
+engine = "llama-cpp-gguf"   # CB-ENGINE: never pooled with python-hf
+build_caveat = "CUDA build with CCCL 3.5.0, outside the SPU's CCCL window (3.1.4 to 3.3.4): our build, not the SPU's"
+
+[base]
+# CB-BASE: the sealed Granite 4.2 30B Q8_0 (manifests/derived/granite-4.2-30b-q8_0.json), no adapter.
+derived = "granite-4.2-30b-q8_0"
+run_dir = "granite-4.2-30b-q8_0-run1"
+file = "granite-4.2-30b-q8_0.gguf"
+gguf_sha256 = "bd4d72b3377da4ab95b192575e4cd01d2babeb7042a1ebfa1e0e4d5345f5f888"
+derived_tree = "4022bccb793a5afd78b4b7f6e1d90fe880594dfab146f6b32b660fb9a82f6bc5"
+revision = "9e668ce1c538387ef24d3644e9b0606647762636"
+
+[server]
+# CB-SERVER: the grader's server (config/grader.toml, HG-SERVER), one per card, prompt cache off.
+build_dir = "build-s80"
+version = "version: 8783 (e21cdc11a)"
+build_info = "b8783-e21cdc11a"
+context = 8192
+flags = ["-ngl", "all", "--fit", "off", "-fa", "on", "-np", "1", "--split-mode", "none",
+         "--main-gpu", "0", "--no-webui", "--ctx-checkpoints", "0", "--cache-reuse", "0"]
+cache_off_flags = ["--no-cache-prompt", "--cache-ram", "0"]
+cache_on_flags = ["--cache-prompt", "--cache-ram", "0"]
+seed = 0
+idle_mib = 512
+ready_seconds = 600
+request_seconds = 3600
+
+[decode]
+# CB-DECODE: greedy, one sample per problem, pass@1.
+temperature = 0
+top_k = 1
+samplers = ["top_k"]
+budget = 1024             # new tokens, thinking off
+# CB-THINK: Todd's pick, pending (s121 answers, item 2). Until then: off, and no GPU pass.
+enable_thinking = false
+think_end = "<|im_start|>assistant\n<think></think>"   # the render's end with thinking off
+think_open = "<|im_start|>assistant\n"                 # the render's end with thinking on
+think_close = "</think>"
+budget_thinking = 6144    # new tokens, thinking on; the context must hold the prompt plus this
+context_thinking = 16384  # the server context with thinking on
+
+[prompt]
+# CB-PROMPT: EvalPlus's instruction for chat models (evalplus 0.3.1, codegen.py and
+# provider/utility.py): no system message, the task prompt stripped, in a plain fence. EvalPlus
+# also prefills the assistant's turn ("Below is a Python script ..."); we do not, as the agent
+# gets no prefilled reply.
+system = ""
+user = """Please provide a self-contained Python script that solves the following problem in a markdown code block:
+```
+{prompt}
+```
+"""
+
+[sandbox]
+# CB-SANDBOX: unshare (user, network, mount and PID namespaces) with prlimit. Every mount but the
+# throwaway folder is read-only, a mount that cannot be made read-only is hidden under an empty
+# read-only tmpfs, and the sandbox refuses to run if any writable mount is left.
+wall_seconds = 60         # per problem, the outer cap
+cpu_seconds = 60          # soft limit (SIGXCPU); the hard limit is 5 s more
+address_space_mib = 4096
+processes = 64
+file_size_mib = 64
+open_files = 256
+workers = 8               # problems scored at once
+
+[benchmarks.humanevalplus]
+# CB-BENCH: one entry per benchmark. A second benchmark of the same shape is a new entry.
+snapshot = "humanevalplus-2026-12-19"
+prompt_field = "prompt"
+entry_point_field = "entry_point"
+test_field = "test"
+# The program run in the sandbox: the problem's preamble (its text before the entry point's
+# def, when the reply defines the entry point itself; otherwise the whole prompt), the code,
+# the test, then the call.
+call = "check({entry_point})"
+# CB-EXCLUDE: tasks no solution can pass in this source. They are not scored, and validate
+# requires their canonical solution to still fail, so the defect stays the recorded one.
+[benchmarks.humanevalplus.exclude]
+"HumanEval/32" = "the test calls _poly(*candidate(*inp), inp): it unpacks the float that find_zero returns, so every solution raises TypeError (both the parquet and test.jsonl at d32357cf)"

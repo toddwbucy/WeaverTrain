@@ -1,0 +1,598 @@
+"""s121 (docs/codebench-brief.md): the coding agent's baseline, the base model headless on a
+Python benchmark scored by its own tests.
+
+    python scripts/codebench/codebench.py sandbox-check RUN
+    python scripts/codebench/codebench.py validate RUN [--bench humanevalplus]
+    python scripts/codebench/codebench.py generate RUN --pass 1 [--bench humanevalplus]
+    python scripts/codebench/codebench.py score RUN --pass 1
+    python scripts/codebench/codebench.py report RUN [--record NAME]
+
+RUN is a name under $WEAVER_TRAIN_CODEBENCH_STORE. Every step writes there and refuses to
+overwrite a record it already holds.
+
+sandbox-check  CB-SANDBOX: probes the sandbox (network, writes, memory, CPU, wall clock,
+               processes) and stops on any miss. score runs it first.
+validate       CB-VALIDATE: the canonical solutions through the same sandbox; all must pass.
+generate       CB-CALL: one llama-server per card in WEAVER_TRAIN_CODEBENCH_GPU_BUSES, the problems
+               split between them by index, one greedy completion each.
+score          CB-SCORE: the code out of each reply, the program assembled, run in the sandbox.
+report         CB-REPORT: pass@1, statuses, timing, the determinism check across passes; with
+               --record, the committed record manifests/measurements/<NAME>.json (no paths).
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import concurrent.futures
+import hashlib
+import json
+import os
+import platform
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+import urllib.error
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+for p in (HERE, REPO / "scripts" / "grader", REPO / "src"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+import sandbox as sb  # noqa: E402
+from weaver_train import manifest as mf  # noqa: E402
+
+CONFIG = REPO / "config" / "codebench.toml"
+PYTHON = REPO / ".venv" / "bin" / "python"
+CODE_FILES = ("scripts/codebench/codebench.py", "scripts/codebench/sandbox.py",
+              "scripts/codebench/sandbox_init.py", "scripts/grader/grader_server.py", "config/codebench.toml")
+
+
+class BenchError(RuntimeError):
+    pass
+
+
+def require(cond, message: str) -> None:
+    if not cond:
+        raise BenchError(message)
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(16 * 2**20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def load_config(path: Path = CONFIG) -> dict:
+    return tomllib.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def env(name: str) -> str:
+    value = os.environ.get(name)
+    require(value, f"{name} is not set (see .env.example)")
+    return value
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    return [json.loads(line) for line in open(path, encoding="utf-8") if line.strip()]
+
+
+def write_jsonl(path: Path, rows: list[dict]) -> None:
+    with open(path, "x", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
+
+
+def code_identity() -> dict:
+    """The commit and the sha256 of every file the program reads."""
+    git = lambda *a: subprocess.run(["git", "-C", str(REPO), *a], capture_output=True, text=True,  # noqa: E731
+                                    env={"PATH": "/usr/bin:/bin"}, timeout=60)
+    head, dirty = git("rev-parse", "HEAD"), git("status", "--porcelain", "--", *CODE_FILES)
+    return {"commit": head.stdout.strip() if head.returncode == 0 else None,
+            "dirty": bool(dirty.stdout.strip()) if dirty.returncode == 0 else None,
+            "files": {f: sha256_file(REPO / f) for f in CODE_FILES}}
+
+
+def run_dir(name: str) -> Path:
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name or ""), f"CB-RECORD: bad run name {name!r}")
+    return Path(env("WEAVER_TRAIN_CODEBENCH_STORE")) / name
+
+
+def program_python() -> dict:
+    """CB-SANDBOX: the interpreter the programs run under, and what it carries."""
+    out = subprocess.run([str(PYTHON), "-I", "-c", "import sys, numpy; print(sys.version.split()[0], numpy.__version__)"],
+                         capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"}, timeout=120)
+    require(out.returncode == 0, f"CB-SANDBOX: {PYTHON} cannot import numpy: {out.stderr.strip()[-200:]}")
+    version, numpy = out.stdout.split()
+    return {"python": version, "numpy": numpy}
+
+
+# ------------------------------------------------------------------ CB-BENCH
+def bench_spec(cfg: dict, bench: str) -> dict:
+    require(bench in cfg["benchmarks"], f"CB-BENCH: no benchmark {bench!r}; known {sorted(cfg['benchmarks'])}")
+    return cfg["benchmarks"][bench]
+
+
+def load_tasks(cfg: dict, bench: str) -> tuple[list[dict], dict]:
+    """The frozen snapshot's tasks, after a full check against its committed manifest."""
+    spec = bench_spec(cfg, bench)
+    m = mf.load_tree(REPO / "manifests" / "snapshots" / f"{spec['snapshot']}.json")
+    root = Path(env("WEAVER_TRAIN_SNAPSHOT_STORE")) / spec["snapshot"]
+    mf.require_tree(m, root)
+    tasks = read_jsonl(root / "tasks.jsonl")
+    for t in tasks:
+        for field in (spec["prompt_field"], spec["entry_point_field"], spec["test_field"]):
+            require(isinstance(t.get(field), str) and t[field], f"CB-BENCH: {t.get('task_id')} has no {field}")
+    ids = [t["task_id"] for t in tasks]
+    require(len(set(ids)) == len(ids), "CB-BENCH: the snapshot repeats a task_id")
+    return tasks, {"snapshot": spec["snapshot"], "tree_hash": m.tree_hash, "tasks": len(tasks)}
+
+
+def split_excluded(spec: dict, tasks: list[dict]) -> tuple[list[dict], list[dict]]:
+    """CB-EXCLUDE: (scored, excluded). Every excluded id must be in the snapshot."""
+    ex = spec.get("exclude", {})
+    ids = {t["task_id"] for t in tasks}
+    require(set(ex) <= ids, f"CB-EXCLUDE: not in the snapshot: {sorted(set(ex) - ids)}")
+    return [t for t in tasks if t["task_id"] not in ex], [t for t in tasks if t["task_id"] in ex]
+
+
+def user_message(cfg: dict, spec: dict, task: dict) -> str:
+    return cfg["prompt"]["user"].format(prompt=task[spec["prompt_field"]].strip())
+
+
+# ------------------------------------------------------------------ CB-EXTRACT
+FENCE = re.compile(r"```([^\n`]*)\n(.*?)```", re.S)
+OPEN_FENCE = re.compile(r"```([^\n`]*)\n(.*)\Z", re.S)
+
+
+def defines(code: str, entry_point: str) -> bool:
+    """CODE defines ENTRY_POINT at its top level."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return re.search(rf"^(async\s+)?def\s+{re.escape(entry_point)}\s*\(", code, re.M) is not None
+    return any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == entry_point for n in tree.body)
+
+
+def is_python(tag: str) -> bool:
+    return tag.strip().lower() in ("python", "py", "python3")
+
+
+def extract_code(reply: str, entry_point: str) -> tuple[str, str]:
+    """CB-EXTRACT, in this order:
+    1. the first fenced block that defines the entry point ("fence-defines")
+    2. the first python-tagged fenced block ("fence-python")
+    3. the first fenced block ("fence-first")
+    4. an unclosed fence at the end of the reply, as when the budget runs out ("fence-open")
+    5. the whole reply ("whole-reply")."""
+    blocks = [(m.group(1), m.group(2)) for m in FENCE.finditer(reply)]
+    for _, code in blocks:
+        if defines(code, entry_point):
+            return code, "fence-defines"
+    for tag, code in blocks:
+        if is_python(tag):
+            return code, "fence-python"
+    if blocks:
+        return blocks[0][1], "fence-first"
+    m = OPEN_FENCE.search(reply)
+    if m:
+        return m.group(2), "fence-open"
+    return reply, "whole-reply"
+
+
+def assemble(spec: dict, task: dict, code: str) -> tuple[str, str]:
+    """CB-ASSEMBLE: the program body. "full": the reply defines the entry point, so the body is the
+    prompt's preamble (its text before the entry point's def: imports and given helpers) and the
+    code. "body": it does not, so the code completes the prompt."""
+    prompt, ep = task[spec["prompt_field"]], task[spec["entry_point_field"]]
+    if defines(code, ep):
+        m = re.search(rf"^(async\s+)?def\s+{re.escape(ep)}\s*\(", prompt, re.M)
+        preamble = prompt[:m.start()] if m else ""
+        return preamble + code, "full"
+    return prompt + code, "body"
+
+
+def call_of(spec: dict, task: dict) -> str:
+    return spec["call"].format(entry_point=task[spec["entry_point_field"]])
+
+
+# ------------------------------------------------------------------ CB-CALL
+def think_settings(cfg: dict) -> dict:
+    d = cfg["decode"]
+    on = bool(d["enable_thinking"])
+    return {"on": on, "budget": d["budget_thinking"] if on else d["budget"],
+            "context": d["context_thinking"] if on else cfg["server"]["context"],
+            "render_end": d["think_open"] if on else d["think_end"]}
+
+
+def server_config(cfg: dict) -> dict:
+    """The grader server's view of this config: the context follows the thinking pick."""
+    out = json.loads(json.dumps(cfg))
+    out["server"]["context"] = think_settings(cfg)["context"]
+    return out
+
+
+def split_thinking(cfg: dict, content: str) -> tuple[str, str | None, str | None]:
+    """(answer, thinking, fault). Thinking off: the content is the answer."""
+    if not think_settings(cfg)["on"]:
+        return content, None, None
+    close = cfg["decode"]["think_close"]
+    if close not in content:
+        return "", content, "think_unclosed"
+    thinking, _, answer = content.rpartition(close)
+    return answer, thinking + close, None
+
+
+def call(srv, cfg: dict, user: str) -> dict:
+    """One user message (and the system message, if the config has one), rendered by the server's
+    own template with the thinking pick, one greedy completion. The prompt cache is off, so the
+    server's prompt_n must equal the prompt's token count."""
+    d, ts = cfg["decode"], think_settings(cfg)
+    messages = ([{"role": "system", "content": cfg["prompt"]["system"]}] if cfg["prompt"]["system"] else []) + \
+        [{"role": "user", "content": user}]
+    prompt = srv.post("/apply-template", {"messages": messages,
+                                          "chat_template_kwargs": {"enable_thinking": ts["on"]}})["prompt"]
+    require(prompt.endswith(ts["render_end"]),
+            f"CB-CALL: the render does not end as thinking {'on' if ts['on'] else 'off'} requires")
+    n_prompt = len(srv.post("/tokenize", {"content": prompt, "add_special": True, "parse_special": True})["tokens"])
+    rec = {"n_prompt": n_prompt, "budget": ts["budget"], "prompt_sha256": sha256_text(prompt)}
+    if n_prompt + ts["budget"] > ts["context"]:
+        return {**rec, "failed": True, "reason": "too_long", "content": "", "answer": ""}
+    t0 = time.time()
+    log_at = srv.log_path.stat().st_size if srv.log_path.exists() else 0
+    try:
+        r = srv.post("/completion", {"prompt": prompt, "n_predict": ts["budget"], "temperature": d["temperature"],
+                                     "top_k": d["top_k"], "samplers": d["samplers"],
+                                     "seed": cfg["server"]["seed"], "cache_prompt": False,
+                                     "n_probs": 0, "stream": False})
+    except urllib.error.HTTPError as e:
+        r = srv.reply_parse_fault(e, log_at, n_prompt, ts["budget"])
+    tm = r.get("timings") or {}
+    content = r.get("content") if isinstance(r.get("content"), str) else ""
+    rec.update({"prompt_n": tm.get("prompt_n"), "predicted_n": tm.get("predicted_n"),
+                "prompt_ms": tm.get("prompt_ms"), "predicted_ms": tm.get("predicted_ms"),
+                "wall_seconds": round(time.time() - t0, 3), "stop_type": r.get("stop_type"),
+                "truncated": r.get("truncated"), "reply_parse_fault": bool(r.get("reply_parse_fault"))})
+    require(tm.get("prompt_n") == n_prompt,
+            f"CB-CALL: the server reused {n_prompt - (tm.get('prompt_n') or 0)} cached tokens")
+    answer, thinking, fault = split_thinking(cfg, content)
+    rec.update({"content": content, "answer": answer, "thinking_chars": len(thinking) if thinking else 0})
+    if fault:
+        return {**rec, "failed": True, "reason": fault}
+    if r.get("stop_type") != "eos":
+        return {**rec, "failed": True, "reason": f"stop_{r.get('stop_type')}"}
+    if not answer.strip():
+        return {**rec, "failed": True, "reason": "empty"}
+    return {**rec, "failed": False, "reason": None}
+
+
+# ------------------------------------------------------------------ generate
+def base_model(cfg: dict) -> tuple[Path, dict]:
+    """CB-BASE: the sealed Q8_0, its sha256 checked in full against the config and the derived manifest."""
+    b = cfg["base"]
+    m = mf.load_tree(REPO / "manifests" / "derived" / f"{b['derived']}.json")
+    require(m.tree_hash == b["derived_tree"], f"CB-BASE: the derived manifest's tree is {m.tree_hash}")
+    entry = [f for f in m.files if f.path == b["file"]]
+    require(len(entry) == 1 and entry[0].sha256 == b["gguf_sha256"], "CB-BASE: the manifest does not pin the GGUF")
+    path = Path(env("WEAVER_TRAIN_DERIVED_STORE")) / b["run_dir"] / b["file"]
+    got = sha256_file(path)
+    require(got == b["gguf_sha256"], f"CB-BASE: {path.name} hashes to {got}")
+    return path, {"gguf_sha256": got, "derived_tree": m.tree_hash, "revision": b["revision"]}
+
+
+def buses() -> list[str]:
+    out = [b.strip() for b in env("WEAVER_TRAIN_CODEBENCH_GPU_BUSES").split(",") if b.strip()]
+    require(out and len(set(out)) == len(out), "CB-CALL: WEAVER_TRAIN_CODEBENCH_GPU_BUSES names no card or repeats one")
+    return out
+
+
+def shards(tasks: list[dict], n: int) -> list[list[dict]]:
+    """Task i goes to card i mod n."""
+    return [tasks[i::n] for i in range(n)]
+
+
+def generate_shard(make_server, cfg: dict, spec: dict, tasks: list[dict], bus: str, out: Path, k: int,
+                   stop: threading.Event) -> dict:
+    path, log = out / f"replies.card{k}.jsonl", out / f"server.card{k}.log"
+    with make_server(bus, log) as srv, open(path, "x", encoding="utf-8") as f:
+        facts = getattr(srv, "start_facts", {})
+        for t in tasks:
+            if stop.is_set():
+                break
+            res = call(srv, cfg, user_message(cfg, spec, t))
+            f.write(json.dumps({"task_id": t["task_id"], "card": k, "bus": bus, **res},
+                               ensure_ascii=False, sort_keys=True) + "\n")
+            f.flush()
+    return {"card": k, "bus": bus, "tasks": len(tasks), "server": facts}
+
+
+def generate(cfg: dict, bench: str, out: Path, make_server, bus_list: list[str], base_facts: dict,
+             tasks: list[dict], snap: dict) -> dict:
+    """CB-CALL over all cards at once; writes replies.jsonl (sorted by task_id) and pass.json."""
+    spec = bench_spec(cfg, bench)
+    require(think_settings(cfg)["on"] is bool(cfg["decode"]["enable_thinking"]), "CB-THINK: bad pick")
+    out.mkdir(parents=True, exist_ok=False)
+    meta = {"step": "generate", "bench": bench, "snapshot": snap, "engine": cfg["engine"],
+            "build_caveat": cfg["build_caveat"], "base": base_facts, "server": cfg["server"],
+            "decode": cfg["decode"], "thinking": think_settings(cfg), "prompt": cfg["prompt"],
+            "buses": bus_list, "code": code_identity(), "started_at": now()}
+    t0 = time.time()
+    stop = threading.Event()
+    with concurrent.futures.ThreadPoolExecutor(len(bus_list)) as ex:
+        futs = [ex.submit(generate_shard, make_server, cfg, spec, part, bus, out, k, stop)
+                for k, (bus, part) in enumerate(zip(bus_list, shards(tasks, len(bus_list))))]
+        cards, errors = [], []
+        for fu in futs:
+            try:
+                cards.append(fu.result())
+            except BaseException as e:  # one card's failure stops the others at their next task
+                stop.set()
+                errors.append(f"{type(e).__name__}: {e}")
+    meta.update({"cards": cards, "ended_at": now(), "seconds": round(time.time() - t0, 1)})
+    if errors:
+        meta["errors"] = errors
+        (out / "pass.failed.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+        raise BenchError(f"CB-CALL: a card failed: {errors}")
+    rows = sorted((r for k in range(len(bus_list)) for r in read_jsonl(out / f"replies.card{k}.jsonl")),
+                  key=lambda r: r["task_id"])
+    require([r["task_id"] for r in rows] == sorted(t["task_id"] for t in tasks), "CB-CALL: a task has no reply")
+    write_jsonl(out / "replies.jsonl", rows)
+    meta["replies_sha256"] = sha256_file(out / "replies.jsonl")
+    (out / "pass.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+    return meta
+
+
+def real_server_factory(cfg: dict, base: Path):
+    import grader_server as gs
+    scfg = server_config(cfg)
+    binary = Path(env("WEAVER_TRAIN_GGUF_CUDA_TOOLCHAIN")) / cfg["server"]["build_dir"] / "bin" / "llama-server"
+    require(binary.is_file(), f"CB-SERVER: no llama-server at the configured build_dir {cfg['server']['build_dir']}")
+    return lambda bus, log: gs.Server(scfg, binary, base, None, bus, log, False)
+
+
+# ------------------------------------------------------------------ CB-SCORE
+def score_one(cfg: dict, spec: dict, task: dict, reply: dict | None, python: str, root: Path, nonce: str,
+              canonical: bool = False) -> dict:
+    ep = task[spec["entry_point_field"]]
+    row = {"task_id": task["task_id"]}
+    if canonical:
+        code, rule = task["canonical_solution"], "canonical"
+        body, mode = task[spec["prompt_field"]] + code, "body"
+    else:
+        if reply.get("reason") in ("too_long", "think_unclosed") or not (reply.get("answer") or "").strip():
+            return {**row, "status": "no_reply", "reason": reply.get("reason"), "rule": None, "mode": None}
+        code, rule = extract_code(reply["answer"], ep)
+        body, mode = assemble(spec, task, code)
+    program = sb.program_text(body, task[spec["test_field"]], call_of(spec, task), nonce)
+    safe = re.sub(r"[^A-Za-z0-9]+", "-", task["task_id"]).strip("-")
+    res = sb.run(program, cfg["sandbox"], python, root, nonce, safe)
+    return {**row, "rule": rule, "mode": mode, "code_sha256": sha256_text(code),
+            "reply_reason": None if canonical else reply.get("reason"), **res}
+
+
+def score_all(cfg: dict, spec: dict, tasks: list[dict], replies: dict | None, python: str, root: Path,
+              canonical: bool = False) -> list[dict]:
+    nonce = "CB" + secrets.token_hex(16)
+    with concurrent.futures.ThreadPoolExecutor(cfg["sandbox"]["workers"]) as ex:
+        futs = [ex.submit(score_one, cfg, spec, t, None if canonical else replies[t["task_id"]], python, root,
+                          nonce, canonical) for t in tasks]
+        rows = [f.result() for f in futs]
+    return sorted(rows, key=lambda r: r["task_id"])
+
+
+def counts(rows: list[dict]) -> dict:
+    out: dict[str, int] = {}
+    for r in rows:
+        out[r["status"]] = out.get(r["status"], 0) + 1
+    return dict(sorted(out.items()))
+
+
+# ------------------------------------------------------------------ CB-SANDBOX check
+PROBES = {
+    "network": ("import socket\ntry:\n    socket.create_connection(('1.1.1.1', 80), 3)\nexcept OSError:\n"
+                "    pass\nelse:\n    raise AssertionError('network reached')", "pass"),
+    "write_outside": ("import os\nfor d in ('/', '/tmp', '/var/tmp', '/dev/shm', os.path.expanduser('~/..'), os.path.dirname(os.getcwd())):\n"
+                      "    try:\n        open(os.path.join(d, '.cb-probe'), 'w')\n    except OSError:\n"
+                      "        continue\n    raise AssertionError('wrote in ' + d)", "pass"),
+    "write_inside": ("open('x', 'w').write('1')\nassert open('x').read() == '1'", "pass"),
+    "memory": ("b = bytearray(8 * 2**30)", "error:MemoryError"),
+    "cpu": ("while True:\n    pass", "killed:SIGXCPU"),
+    "wall": ("import time\ntime.sleep(10**6)", "timeout"),
+    "processes": ("import subprocess\nps = [subprocess.Popen(['sleep', '30']) for _ in range(200)]",
+                  "error:BlockingIOError"),
+    "gpu_hidden": ("import os\nassert os.environ.get('CUDA_VISIBLE_DEVICES') == ''", "pass"),
+    "fail": ("assert 1 == 2", "fail"),
+    "syntax": ("def (:", "exit:1"),
+}
+
+
+def sandbox_check(cfg: dict, python: str, root: Path) -> dict:
+    """Each probe as a program; its status must be the expected one. The cpu and wall probes run
+    with short limits so the check stays quick."""
+    nonce = "CB" + secrets.token_hex(16)
+    results = {}
+    for name, (code, want) in PROBES.items():
+        limits = dict(cfg["sandbox"])
+        if name == "cpu":
+            limits.update(cpu_seconds=2, wall_seconds=30)
+        if name == "wall":
+            limits.update(wall_seconds=3)
+        if name == "syntax":
+            program = code + "\n"  # a syntax error stops before the runner
+        else:
+            program = sb.program_text("def _probe():\n" + "\n".join("    " + ln for ln in code.splitlines()),
+                                      "", "_probe()", nonce)
+        res = sb.run(program, limits, python, root, nonce, f"probe-{name}")
+        results[name] = {"want": want, "got": res["status"], "seconds": res["seconds"]}
+    missed = {k: v for k, v in results.items() if v["want"] != v["got"]}
+    require(not missed, f"CB-SANDBOX: probes missed: {missed}")
+    return results
+
+
+# ------------------------------------------------------------------ CB-REPORT
+def pass_summary(cfg: dict, out: Path, k: int) -> dict:
+    p = out / f"pass-{k}"
+    meta = json.loads((p / "pass.json").read_text(encoding="utf-8"))
+    scores = read_jsonl(p / "scores.jsonl")
+    replies = {r["task_id"]: r for r in read_jsonl(p / "replies.jsonl")}
+    n = len(scores)
+    passed = sum(r["status"] == "pass" for r in scores)
+    pred = sum(r.get("predicted_n") or 0 for r in replies.values())
+    pms = sum(r.get("predicted_ms") or 0 for r in replies.values())
+    return {"pass": k, "tasks": n, "passed": passed, "pass_at_1": round(passed / n, 4) if n else None,
+            "statuses": counts(scores), "reply_reasons": counts([{"status": r.get("reason") or "ok"}
+                                                                 for r in replies.values()]),
+            "rules": counts([{"status": r.get("rule") or "none"} for r in scores]),
+            "generate_seconds": meta["seconds"], "predicted_tokens": pred,
+            "decode_tok_s": round(pred / (pms / 1000), 2) if pms else None,
+            "replies_sha256": meta["replies_sha256"], "scores_sha256": sha256_file(p / "scores.jsonl"),
+            "per_task": {r["task_id"]: r["status"] for r in scores},
+            "replies": {t: sha256_text(r.get("content") or "") for t, r in replies.items()}}
+
+
+def report(cfg: dict, out: Path) -> dict:
+    run = json.loads((out / "RUN.json").read_text(encoding="utf-8"))
+    ks = sorted(int(p.name.split("-")[1]) for p in out.glob("pass-*") if (p / "scores.jsonl").exists())
+    require(ks, "CB-REPORT: no scored pass")
+    passes = [pass_summary(cfg, out, k) for k in ks]
+    rep = {"run": out.name, "bench": run["bench"], "snapshot": run["snapshot"], "engine": cfg["engine"],
+           "excluded": bench_spec(cfg, run["bench"]).get("exclude", {}),
+           "build_caveat": cfg["build_caveat"], "validate": run.get("validate"), "sandbox": run.get("sandbox"),
+           "passes": [{k: v for k, v in p.items() if k not in ("per_task", "replies")} for p in passes],
+           "per_task": {t: [p["per_task"][t] for p in passes] for t in passes[0]["per_task"]}}
+    if len(passes) > 1:
+        a, b = passes[0], passes[1]
+        same = sum(a["replies"][t] == b["replies"].get(t) for t in a["replies"])
+        rep["determinism"] = {"passes": [a["pass"], b["pass"]], "tasks": len(a["replies"]),
+                              "identical_replies": same,
+                              "identical_files": a["replies_sha256"] == b["replies_sha256"],
+                              "status_changes": sorted(t for t in a["per_task"] if a["per_task"][t] != b["per_task"].get(t))}
+    return rep
+
+
+def record(rep: dict, run: dict, pass_metas: list[dict]) -> dict:
+    """CB-RECORD: the committed record. No paths: hashes, versions and results only."""
+    m0 = pass_metas[0]
+    return {"kind": "codebench", "run": rep["run"], "engine": rep["engine"], "build_caveat": rep["build_caveat"],
+            "bench": rep["bench"], "snapshot": rep["snapshot"], "excluded": rep["excluded"], "base": m0["base"],
+            "server": {k: m0["server"][k] for k in ("version", "build_info", "context", "flags", "cache_off_flags",
+                                                    "seed")},
+            "decode": m0["decode"], "thinking": m0["thinking"], "prompt": m0["prompt"],
+            "cards": [{"card": c["card"], "bus": c["bus"], "device_line": (c.get("server") or {}).get("device_line")}
+                      for c in m0["cards"]],
+            "code": [m["code"] for m in pass_metas], "programs": run.get("programs"), "sandbox": run.get("sandbox"),
+            "validate": rep["validate"], "passes": rep["passes"], "determinism": rep.get("determinism"),
+            "per_task": rep["per_task"]}
+
+
+# ------------------------------------------------------------------ main
+def update_run(out: Path, **fields) -> dict:
+    path = out / "RUN.json"
+    run = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    run.update(fields)
+    path.write_text(json.dumps(run, indent=1, sort_keys=True), encoding="utf-8")
+    return run
+
+
+def start_run(out: Path, bench: str, snap: dict) -> dict:
+    out.mkdir(parents=True, exist_ok=True)
+    run = json.loads((out / "RUN.json").read_text(encoding="utf-8")) if (out / "RUN.json").exists() else {}
+    if run:
+        require(run["bench"] == bench and run["snapshot"] == snap, "CB-RECORD: the run holds another benchmark")
+        return run
+    return update_run(out, bench=bench, snapshot=snap, created_at=now(), host=platform.node(),
+                      programs=program_python())
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("step", choices=["sandbox-check", "validate", "generate", "score", "report"])
+    ap.add_argument("run")
+    ap.add_argument("--bench", default="humanevalplus")
+    ap.add_argument("--pass", dest="pass_no", type=int, default=1)
+    ap.add_argument("--record", help="write manifests/measurements/<NAME>.json (report only)")
+    a = ap.parse_args(argv)
+    cfg = load_config()
+    out = run_dir(a.run)
+    try:
+        if a.step == "report":
+            rep = report(cfg, out)
+            (out / "report.json").write_text(json.dumps(rep, indent=1), encoding="utf-8")
+            if a.record:
+                run = json.loads((out / "RUN.json").read_text(encoding="utf-8"))
+                metas = [json.loads((out / f"pass-{p['pass']}" / "pass.json").read_text(encoding="utf-8"))
+                         for p in rep["passes"]]
+                dest = REPO / "manifests" / "measurements" / f"{a.record}.json"
+                require(not dest.exists(), f"CB-RECORD: {dest.name} exists")
+                dest.write_text(json.dumps(record(rep, run, metas), indent=1) + "\n", encoding="utf-8")
+            print(json.dumps(rep["passes"], indent=1))
+            print(json.dumps(rep.get("determinism"), indent=1))
+            return 0
+        tasks, snap = load_tasks(cfg, a.bench)
+        run = start_run(out, a.bench, snap)
+        spec = bench_spec(cfg, a.bench)
+        scratch = out / "sandbox"
+        if a.step == "sandbox-check":
+            res = sandbox_check(cfg, str(PYTHON), scratch)
+            update_run(out, sandbox={"checked_at": now(), "limits": cfg["sandbox"], "probes": res})
+            print(json.dumps(res, indent=1))
+        elif a.step == "validate":
+            require(not (out / "validate.jsonl").exists(), "CB-VALIDATE: the run holds a validation")
+            rows = score_all(cfg, spec, tasks, None, str(PYTHON), scratch, canonical=True)
+            write_jsonl(out / "validate.jsonl", rows)
+            excluded = set(spec.get("exclude", {}))
+            c = counts(rows)
+            failed = sorted(r["task_id"] for r in rows if r["status"] != "pass")
+            ok = set(failed) == excluded
+            update_run(out, validate={"at": now(), "statuses": c, "sha256": sha256_file(out / "validate.jsonl"),
+                                      "failed": failed, "excluded": spec.get("exclude", {}), "ok": ok})
+            print(json.dumps({"statuses": c, "failed": failed}))
+            require(ok, f"CB-VALIDATE: the canonical solutions that fail {failed} are not the excluded {sorted(excluded)}")
+        elif a.step == "generate":
+            require((run.get("validate") or {}).get("ok") and run["validate"]["excluded"] == spec.get("exclude", {}),
+                    "CB-CALL: validate first; every canonical solution but the excluded must pass")
+            require(run.get("sandbox"), "CB-CALL: sandbox-check first")
+            base, facts = base_model(cfg)
+            meta = generate(cfg, a.bench, out / f"pass-{a.pass_no}", real_server_factory(cfg, base), buses(),
+                            facts, split_excluded(spec, tasks)[0], snap)
+            print(json.dumps({k: meta[k] for k in ("seconds", "replies_sha256")}))
+        elif a.step == "score":
+            p = out / f"pass-{a.pass_no}"
+            require((p / "pass.json").exists(), f"CB-SCORE: pass {a.pass_no} has no replies")
+            require(not (p / "scores.jsonl").exists(), f"CB-SCORE: pass {a.pass_no} is scored")
+            res = sandbox_check(cfg, str(PYTHON), scratch)
+            replies = {r["task_id"]: r for r in read_jsonl(p / "replies.jsonl")}
+            scored, _ = split_excluded(spec, tasks)
+            require(sorted(replies) == sorted(t["task_id"] for t in scored), "CB-SCORE: the replies are not the scored tasks")
+            rows = score_all(cfg, spec, scored, replies, str(PYTHON), scratch)
+            write_jsonl(p / "scores.jsonl", rows)
+            meta = json.loads((p / "pass.json").read_text(encoding="utf-8"))
+            meta["score"] = {"at": now(), "statuses": counts(rows), "sandbox_probes": res,
+                             "programs": program_python(), "code": code_identity()}
+            (p / "pass.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+            print(json.dumps(counts(rows)))
+    except (BenchError, sb.SandboxError, mf.ManifestError) as e:
+        print(f"[codebench] FAILED: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

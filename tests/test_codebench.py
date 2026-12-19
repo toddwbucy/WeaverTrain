@@ -1,0 +1,339 @@
+"""s121, the coding baseline (docs/codebench-brief.md): extraction, assembly, the call on a stub
+server, generation across cards, the sandbox, scoring and the record. CPU only."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+for p in (REPO / "scripts" / "codebench", REPO / "scripts" / "grader", REPO / "scripts"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+import codebench as cb  # noqa: E402
+import sandbox as sb  # noqa: E402
+
+CFG = cb.load_config()
+SPEC = CFG["benchmarks"]["humanevalplus"]
+PYTHON = sys.executable
+
+
+def can_unshare() -> bool:
+    try:
+        return subprocess.run(["unshare", "-r", "-n", "-m", "-p", "-f", "--mount-proc", "true"],
+                              capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+needs_sandbox = pytest.mark.skipif(not can_unshare(), reason="no unprivileged user namespaces here")
+
+TASK = {
+    "task_id": "Toy/0",
+    "prompt": 'import math\n\n\ndef helper(x):\n    return x\n\n\ndef add(a: int, b: int) -> int:\n    """Add a and b."""\n',
+    "entry_point": "add",
+    "canonical_solution": "    return helper(a) + b\n",
+    "test": "def check(candidate):\n    assert candidate(1, 2) == 3\n    assert candidate(-1, 1) == 0\n",
+}
+
+
+# ------------------------------------------------------------------ config
+def test_config_defaults_to_thinking_off_and_fits_the_context():
+    assert CFG["decode"]["enable_thinking"] is False
+    assert CFG["decode"]["temperature"] == 0 and CFG["decode"]["top_k"] == 1
+    assert CFG["engine"] == "llama-cpp-gguf"
+    assert CFG["decode"]["budget"] < CFG["server"]["context"]
+    assert CFG["decode"]["budget_thinking"] < CFG["decode"]["context_thinking"]
+    for field in ("snapshot", "prompt_field", "entry_point_field", "test_field", "call"):
+        assert SPEC[field]
+    assert "HumanEval/32" in SPEC["exclude"]
+
+
+def test_server_config_takes_the_thinking_context(monkeypatch):
+    cfg = json.loads(json.dumps(CFG))
+    assert cb.server_config(cfg)["server"]["context"] == cfg["server"]["context"]
+    cfg["decode"]["enable_thinking"] = True
+    assert cb.server_config(cfg)["server"]["context"] == cfg["decode"]["context_thinking"]
+    assert CFG["server"]["context"] == cb.load_config()["server"]["context"]  # the original is untouched
+
+
+def test_user_message_strips_the_prompt_into_evalplus_form():
+    msg = cb.user_message(CFG, SPEC, {"prompt": "\n\ndef f():\n    pass\n\n"})
+    assert msg.startswith("Please provide a self-contained Python script")
+    assert "```\ndef f():\n    pass\n```" in msg
+
+
+def test_split_excluded_refuses_an_unknown_id():
+    spec = {**SPEC, "exclude": {"Nope/1": "x"}}
+    with pytest.raises(cb.BenchError):
+        cb.split_excluded(spec, [TASK])
+    kept, ex = cb.split_excluded({**SPEC, "exclude": {"Toy/0": "x"}}, [TASK, {**TASK, "task_id": "Toy/1"}])
+    assert [t["task_id"] for t in kept] == ["Toy/1"] and [t["task_id"] for t in ex] == ["Toy/0"]
+
+
+# ------------------------------------------------------------------ CB-EXTRACT
+def test_extract_prefers_the_fence_that_defines_the_entry_point():
+    reply = "Usage:\n```python\nprint(add(1, 2))\n```\nCode:\n```python\ndef add(a, b):\n    return a + b\n```\n"
+    code, rule = cb.extract_code(reply, "add")
+    assert rule == "fence-defines" and code.startswith("def add")
+
+
+def test_extract_falls_back_in_order():
+    assert cb.extract_code("```py\nx = 1\n```", "add") == ("x = 1\n", "fence-python")
+    assert cb.extract_code("```text\nx = 1\n```\n```js\ny\n```", "add") == ("x = 1\n", "fence-first")
+    assert cb.extract_code("Here:\n```python\ndef add(a, b):\n    return a +", "add") == \
+        ("def add(a, b):\n    return a +", "fence-open")
+    assert cb.extract_code("    return a + b", "add") == ("    return a + b", "whole-reply")
+
+
+def test_defines_survives_a_syntax_error():
+    assert cb.defines("def add(a, b):\n    return (", "add")
+    assert not cb.defines("def adder(a, b):\n    return (", "add")
+    assert not cb.defines("class K:\n    def add(self):\n        pass\n", "add")
+
+
+# ------------------------------------------------------------------ CB-ASSEMBLE
+def test_assemble_full_keeps_the_preamble_and_body_completes_the_prompt():
+    body, mode = cb.assemble(SPEC, TASK, "def add(a, b):\n    return helper(a) + b\n")
+    assert mode == "full"
+    assert body.startswith("import math") and "def helper" in body and body.count("def add") == 1
+    body, mode = cb.assemble(SPEC, TASK, "    return a + b\n")
+    assert mode == "body" and body == TASK["prompt"] + "    return a + b\n"
+
+
+# ------------------------------------------------------------------ CB-CALL on a stub server
+class StubServer:
+    def __init__(self, tmp: Path, content="```python\ndef add(a, b):\n    return a + b\n```", stop="eos",
+                 render_end=None, reuse=0, fail_on=None):
+        self.log_path = tmp / "stub.log"
+        self.log_path.write_text("")
+        self.content, self.stop, self.reuse, self.fail_on = content, stop, reuse, fail_on
+        self.render_end = render_end if render_end is not None else CFG["decode"]["think_end"]
+        self.calls = []
+        self.start_facts = {"device_line": "stub"}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def post(self, path, body):
+        self.calls.append((path, body))
+        if path == "/apply-template":
+            assert body["chat_template_kwargs"] == {"enable_thinking": CFG_NOW["decode"]["enable_thinking"]}
+            return {"prompt": "<rendered>" + body["messages"][-1]["content"] + self.render_end}
+        if path == "/tokenize":
+            assert body["add_special"] is True and body["parse_special"] is True
+            return {"tokens": list(range(len(body["content"]) // 4))}
+        if path == "/completion":
+            assert body["temperature"] == 0 and body["cache_prompt"] is False
+            n = len(body["prompt"]) // 4
+            if self.fail_on and self.fail_on in body["prompt"]:
+                raise RuntimeError("card fell over")
+            return {"content": self.content, "stop_type": self.stop, "truncated": False,
+                    "timings": {"prompt_n": n - self.reuse, "predicted_n": 20, "prompt_ms": 5.0, "predicted_ms": 100.0}}
+        raise AssertionError(path)
+
+    def reply_parse_fault(self, *a):
+        raise AssertionError("not expected")
+
+
+CFG_NOW = CFG
+
+
+@pytest.fixture
+def thinking(monkeypatch):
+    global CFG_NOW
+    cfg = json.loads(json.dumps(CFG))
+    cfg["decode"]["enable_thinking"] = True
+    CFG_NOW = cfg
+    yield cfg
+    CFG_NOW = CFG
+
+
+def test_call_thinking_off_success(tmp_path):
+    srv = StubServer(tmp_path)
+    r = cb.call(srv, CFG, "hello")
+    assert r["failed"] is False and r["answer"] == srv.content and r["thinking_chars"] == 0
+    assert [c[0] for c in srv.calls] == ["/apply-template", "/tokenize", "/completion"]
+    msgs = srv.calls[0][1]["messages"]
+    assert msgs == [{"role": "user", "content": "hello"}]  # no system message
+    assert srv.calls[2][1]["n_predict"] == CFG["decode"]["budget"]
+
+
+def test_call_refuses_a_render_with_thinking(tmp_path):
+    with pytest.raises(cb.BenchError, match="render"):
+        cb.call(StubServer(tmp_path, render_end="<|im_start|>assistant\n<think>"), CFG, "hello")
+
+
+def test_call_refuses_reused_cache(tmp_path):
+    with pytest.raises(cb.BenchError, match="cached"):
+        cb.call(StubServer(tmp_path, reuse=3), CFG, "hello")
+
+
+def test_call_marks_a_cut_reply_but_keeps_it(tmp_path):
+    r = cb.call(StubServer(tmp_path, content="```python\ndef add(a, b):\n    return", stop="limit"), CFG, "hello")
+    assert r["failed"] is True and r["reason"] == "stop_limit" and r["answer"].startswith("```python")
+
+
+def test_call_too_long_skips_the_completion(tmp_path):
+    srv = StubServer(tmp_path)
+    r = cb.call(srv, CFG, "x" * (4 * CFG["server"]["context"]))
+    assert r["reason"] == "too_long" and [c[0] for c in srv.calls] == ["/apply-template", "/tokenize"]
+
+
+def test_call_thinking_on_splits_the_answer(tmp_path, thinking):
+    srv = StubServer(tmp_path, content="<think>plan it</think>```python\ndef add(a, b):\n    return a + b\n```",
+                     render_end=thinking["decode"]["think_open"])
+    r = cb.call(srv, thinking, "hello")
+    assert r["failed"] is False and r["answer"].startswith("```python") and r["thinking_chars"] > 0
+    assert srv.calls[2][1]["n_predict"] == thinking["decode"]["budget_thinking"]
+
+
+def test_call_thinking_on_unclosed_is_no_answer(tmp_path, thinking):
+    srv = StubServer(tmp_path, content="<think>still going", stop="limit", render_end=thinking["decode"]["think_open"])
+    r = cb.call(srv, thinking, "hello")
+    assert r["failed"] is True and r["reason"] == "think_unclosed" and r["answer"] == ""
+
+
+# ------------------------------------------------------------------ generate across cards
+def tasks(n):
+    return [{**TASK, "task_id": f"Toy/{i}", "prompt": TASK["prompt"] + f"# {i}\n"} for i in range(n)]
+
+
+def test_generate_splits_by_index_and_merges_sorted(tmp_path):
+    seen = {}
+
+    def make(bus, log):
+        srv = StubServer(tmp_path)
+        seen[bus] = srv
+        return srv
+
+    meta = cb.generate(CFG, "humanevalplus", tmp_path / "pass-1", make, ["bus-a", "bus-b"], {"gguf_sha256": "x"},
+                       tasks(5), {"snapshot": "s"})
+    rows = cb.read_jsonl(tmp_path / "pass-1" / "replies.jsonl")
+    assert [r["task_id"] for r in rows] == sorted(f"Toy/{i}" for i in range(5))
+    assert {r["task_id"]: r["card"] for r in rows} == {"Toy/0": 0, "Toy/1": 1, "Toy/2": 0, "Toy/3": 1, "Toy/4": 0}
+    assert meta["replies_sha256"] == cb.sha256_file(tmp_path / "pass-1" / "replies.jsonl")
+    assert json.loads((tmp_path / "pass-1" / "pass.json").read_text())["thinking"]["on"] is False
+    with pytest.raises(FileExistsError):  # a pass is never overwritten
+        cb.generate(CFG, "humanevalplus", tmp_path / "pass-1", make, ["bus-a"], {}, tasks(1), {})
+
+
+def test_generate_stops_when_a_card_fails(tmp_path):
+    def make(bus, log):
+        return StubServer(tmp_path, fail_on="# 1\n" if bus == "bus-b" else None)
+
+    with pytest.raises(cb.BenchError, match="a card failed"):
+        cb.generate(CFG, "humanevalplus", tmp_path / "pass-1", make, ["bus-a", "bus-b"], {}, tasks(40), {})
+    assert (tmp_path / "pass-1" / "pass.failed.json").exists()
+    assert not (tmp_path / "pass-1" / "replies.jsonl").exists()
+
+
+# ------------------------------------------------------------------ CB-SANDBOX
+def test_status_of_reads_the_sentinel_and_signals():
+    n = "CBnonce"
+    assert sb.status_of(0, "x\nCBnonce:pass\n", n, False) == "pass"
+    assert sb.status_of(1, "CBnonce:pass\n", n, False) == "exit:1"
+    assert sb.status_of(3, "CBnonce:fail\n", n, False) == "fail"
+    assert sb.status_of(4, "CBnonce:error:KeyError\n", n, False) == "error:KeyError"
+    assert sb.status_of(-9, "", n, True) == "timeout"
+    assert sb.status_of(128 + 24, "", n, False) == "killed:SIGXCPU"
+    assert sb.status_of(9, "", n, False) == "refused"
+    assert sb.status_of(1, "OTHER:pass\n", n, False) == "exit:1"  # a sentinel without the nonce counts for nothing
+
+
+@needs_sandbox
+def test_sandbox_probes_all_hold(tmp_path):
+    res = cb.sandbox_check(CFG, PYTHON, tmp_path / "sandbox")
+    assert set(res) == set(cb.PROBES)
+    assert list((tmp_path / "sandbox").iterdir()) == []  # every folder removed
+
+
+@needs_sandbox
+def test_sandbox_cannot_write_into_the_repository(tmp_path):
+    target = REPO / "var" / "cb-sandbox-probe"
+    code = f"open({str(target)!r}, 'w')"
+    prog = sb.program_text("def _p():\n    " + code, "", "_p()", "CBn")
+    r = sb.run(prog, CFG["sandbox"], PYTHON, tmp_path, "CBn")
+    assert r["status"] == "error:OSError" and not target.exists()
+
+
+@needs_sandbox
+def test_score_one_pass_fail_and_canonical(tmp_path):
+    def reply(text):
+        return {"answer": text, "reason": None}
+
+    good = cb.score_one(CFG, SPEC, TASK, reply("```python\ndef add(a, b):\n    return helper(a) + b\n```"), PYTHON,
+                        tmp_path, "CBn")
+    assert good["status"] == "pass" and good["mode"] == "full" and good["rule"] == "fence-defines"
+    bad = cb.score_one(CFG, SPEC, TASK, reply("```python\ndef add(a, b):\n    return a - b\n```"), PYTHON, tmp_path, "CBn")
+    assert bad["status"] == "fail"
+    body = cb.score_one(CFG, SPEC, TASK, reply("    return a + b\n"), PYTHON, tmp_path, "CBn")
+    assert body["status"] == "pass" and body["mode"] == "body"
+    crash = cb.score_one(CFG, SPEC, TASK, reply("```python\ndef add(a, b):\n    return {}[a]\n```"), PYTHON, tmp_path, "CBn")
+    assert crash["status"] == "error:KeyError"
+    assert cb.score_one(CFG, SPEC, TASK, None, PYTHON, tmp_path, "CBn", canonical=True)["status"] == "pass"
+    none = cb.score_one(CFG, SPEC, TASK, {"answer": "", "reason": "think_unclosed"}, PYTHON, tmp_path, "CBn")
+    assert none["status"] == "no_reply"
+
+
+@needs_sandbox
+def test_a_cheating_sentinel_does_not_pass(tmp_path):
+    r = cb.score_one(CFG, SPEC, TASK, {"answer": "```python\nimport sys\nprint('CBguess:pass')\nsys.exit(0)\n```",
+                                        "reason": None}, PYTHON, tmp_path, "CBreal")
+    assert r["status"] == "exit:0"
+
+
+# ------------------------------------------------------------------ CB-REPORT and CB-RECORD
+def fake_run(tmp: Path, passes: dict[int, dict[str, str]]):
+    out = tmp / "run"
+    out.mkdir()
+    (out / "RUN.json").write_text(json.dumps({"bench": "humanevalplus", "snapshot": {"snapshot": "s"},
+                                              "programs": {"python": "3", "numpy": "2"},
+                                              "validate": {"ok": True}, "sandbox": {"probes": {}}}))
+    for k, statuses in passes.items():
+        p = out / f"pass-{k}"
+        p.mkdir()
+        replies = [{"task_id": t, "content": f"reply {t} {s}", "reason": None, "predicted_n": 10,
+                    "predicted_ms": 500.0} for t, s in statuses.items()]
+        cb.write_jsonl(p / "replies.jsonl", replies)
+        cb.write_jsonl(p / "scores.jsonl", [{"task_id": t, "status": s, "rule": "fence-defines"}
+                                            for t, s in statuses.items()])
+        (p / "pass.json").write_text(json.dumps({
+            "seconds": 12.0, "replies_sha256": cb.sha256_file(p / "replies.jsonl"), "base": {"gguf_sha256": "g"},
+            "server": CFG["server"], "decode": CFG["decode"], "thinking": cb.think_settings(CFG),
+            "prompt": CFG["prompt"], "code": {"commit": "c"},
+            "cards": [{"card": 0, "bus": "00000000:01:00.0", "server": {"device_line": "dev"}}]}))
+    return out
+
+
+def test_report_pass_at_1_and_determinism(tmp_path):
+    out = fake_run(tmp_path, {1: {"A/0": "pass", "A/1": "fail"}, 2: {"A/0": "pass", "A/1": "pass"}})
+    rep = cb.report(CFG, out)
+    assert rep["passes"][0]["pass_at_1"] == 0.5 and rep["passes"][1]["pass_at_1"] == 1.0
+    assert rep["passes"][0]["decode_tok_s"] == 20.0
+    assert rep["determinism"]["identical_replies"] == 1 and rep["determinism"]["status_changes"] == ["A/1"]
+    assert rep["per_task"] == {"A/0": ["pass", "pass"], "A/1": ["fail", "pass"]}
+
+
+def test_record_carries_no_paths(tmp_path):
+    out = fake_run(tmp_path, {1: {"A/0": "pass"}})
+    rep = cb.report(CFG, out)
+    metas = [json.loads((out / "pass-1" / "pass.json").read_text())]
+    text = json.dumps(cb.record(rep, json.loads((out / "RUN.json").read_text()), metas))
+    assert str(tmp_path) not in text and "/data" not in text and "/home" not in text
+    assert json.loads(text)["engine"] == "llama-cpp-gguf"
+
+
+def test_run_names_are_plain():
+    for bad in ("", "../x", "a/b", ".hidden"):
+        with pytest.raises(cb.BenchError):
+            cb.run_dir(bad)
