@@ -1,8 +1,9 @@
 # Brief: the coding agent's baseline (s121)
 
 **Date:** 2026-12-19. **Parent:** hub goal g20, the first working agent, a coding agent.
-The plan was accepted on 2026-12-19. Two picks are with the operator: thinking on or off, and
-whether s121 also takes a second benchmark.
+The plan was accepted on 2026-12-19, with the scorer "A plus base". The operator added
+BigCodeBench-Hard and asked for thinking off and on, on both benchmarks. BigCodeBench's
+environment and scorer are in an addendum that waits for its go.
 
 Clause names, file paths, keys and code spans are technical names.
 
@@ -33,11 +34,21 @@ model's training, so the absolute score is not evidence of capability. Only the
 agent-minus-baseline difference is read, as for the Rust snapshot (`docs/decisions.md`,
 2026-10-31). Both runs share the same contamination.
 
+**CB-BASE-TESTS.** The base number comes from the original HumanEval tests:
+- **Source:** HF `openai/openai_humaneval` at revision `7dce6050a7d6d172f3cc5c32aa97f52fa1a2e544`.
+- **Snapshot:** `openai-humaneval-2026-12-19`, joined to HumanEval+ by task_id. Every entry point
+  must match.
+- **How it runs:** the same program body, with the base test and `check(<entry point>)` in place of
+  the HumanEval+ test.
+- **Prompt:** both scores use the HumanEval+ prompt. It differs from the original only in
+  HumanEval/115, EvalPlus's docstring fix.
+
 **CB-EXCLUDE.** A task that no solution can pass in this source is not scored.
 - **HumanEval/32** is excluded. Its test calls `_poly(*candidate(*inp), inp)`, which unpacks the
   float that `find_zero` returns, so every solution raises `TypeError`. This holds in both files
   at the pinned revision.
-- The score is out of 163 tasks. The exclusion and its reason are in the config and in the record.
+- Both scores, HumanEval+ and base, are out of 163 tasks. The exclusion and its reason are in the
+  config and in the record. Its base test is sound, but the task is not generated.
 
 **CB-BASE.** Granite 4.2 30B at Q8_0: our sealed GGUF, with no adapter.
 - sha256 `bd4d72b3377da4ab95b192575e4cd01d2babeb7042a1ebfa1e0e4d5345f5f888`, derived tree
@@ -74,14 +85,20 @@ code block:", then the stripped task prompt in a plain fence.
 
 **CB-DECODE.** Greedy (temperature 0, top-k 1, seed 0), 1 sample per problem, pass@1.
 - **Thinking off:** 1024 new tokens, context 8192.
-- **Thinking on:** 6144 new tokens, context 16384.
+- **Thinking on:** 32768 new tokens, context 40960 (proposed, so that no answer is cut short; one
+  card holds 73728).
 - A reply that reaches its budget is marked, and still scored.
 
-**CB-THINK.** Thinking off or on is the operator's pick. It must match how the agent runs.
-- Until the pick, the config holds `enable_thinking = false`. Only CPU tests run, and the GPU pass
-  waits.
-- With thinking on, the answer is the text after the last `</think>`. A reply with no closing tag
-  is a `no_reply`.
+**CB-THINK.** Each benchmark is measured with thinking off and with thinking on.
+- **The pick:** `generate --thinking off|on`. It is fixed in the run's `RUN.json` at its first
+  pass, so the determinism pass cannot differ. The config's `enable_thinking` stays false as the
+  default.
+- **The render:** with thinking on, the template opens the think block (the render ends
+  `<think>\n`).
+- **The answer:** as in IBM's `granite_thinking_parser` (DeepSeek-R1's rule), the reasoning ends at
+  the first `</think>`, and the answer is the rest with its leading newlines dropped. A reply with
+  no closing tag is a `no_reply`.
+- **Cut replies:** each pass reports how many replies were cut at the budget.
 
 **CB-EXTRACT.** The code is taken from the reply by a fixed rule, in this order:
 1. the first fenced block that defines the entry point;
@@ -96,18 +113,27 @@ The rule used is recorded per task, and every raw reply is kept.
 - If the code defines the entry point, the program is the prompt's preamble (its text before the
   entry point's `def`: imports and given helpers), then the code.
 - If it does not, the code completes the prompt.
-- Either way, the test and the call `check(<entry point>)` follow. They are wrapped in a runner
-  that prints a sentinel line. The sentinel carries a nonce drawn after generation, so a program
-  cannot fake it.
+- Either way, the test follows. That makes `solution.py`.
+- A separate runner, `program.py`, executes `solution.py` as a module named `__cb_solution__`,
+  never as `__main__`, so a reply's own `if __name__ == "__main__":` block does not run. This is
+  the effect EvalPlus's sanitizer has. Then it runs the call, `check(<entry point>)`, in that
+  module.
+- **The verdict:** any exception from either step is caught, and the runner prints a sentinel
+  line. The sentinel carries a nonce drawn after generation, so a program cannot fake it.
 
-**CB-SCORE.** Each program runs once, in the sandbox.
+**CB-SCORE.** **This is our own executor, not the official EvalPlus one.** Its numbers are compared
+only with our own later runs on the same snapshot, never with published EvalPlus scores.
+
+Each program runs once in the sandbox on the HumanEval+ test, and once more on the base test.
 - **Statuses:** `pass`, `fail` (an `AssertionError` from the test), `error:<type>`, `timeout`,
   `killed:<signal>`, `exit:<code>` (no sentinel), and `no_reply`.
-- **The test:** the dataset's own test program. It holds the original HumanEval inputs and the
-  EvalPlus inputs, with the expected outputs and EvalPlus's float tolerance written in. So there
-  is one result per task, the HumanEval+ result. There is no separate base number.
-- **Time:** the only limit is the per-problem wall clock (CB-SANDBOX). EvalPlus's own per-input
-  limits, scaled from the canonical solution's time, are not applied.
+- **The HumanEval+ test:** the dataset's own test program. It holds the original HumanEval inputs
+  and the EvalPlus inputs, with the expected outputs and EvalPlus's float tolerance written in. It
+  gives the HumanEval+ result.
+- **The base test:** the original HumanEval test (CB-BASE-TESTS). It gives the base result.
+- **Time:** each program has a wall-clock limit of 60 s (CB-SANDBOX). EvalPlus's own per-input
+  limits, scaled from the canonical solution's time, are not applied, so a slow but correct
+  solution passes here.
 
 **CB-SANDBOX.** The generated code runs only in the sandbox (`scripts/codebench/sandbox.py`,
 `scripts/codebench/sandbox_init.py`). It uses `unshare` with a user, network, mount and PID
@@ -127,17 +153,22 @@ namespace.
   and one BLAS thread. No GPU is visible, and stdin is empty.
 - **Interpreter:** the repository's own Python, with `-I -B`. Its Python and numpy versions are
   recorded.
+- **Per benchmark:** a benchmark may name its own limits (`[benchmarks.<name>.sandbox]`), its own
+  variables (`env`) and its own interpreter (`python_env`, an evaluation environment). The
+  repository's venv is the default.
 - **Self-test:** `sandbox-check` runs probes for network, writes, memory, CPU, wall clock,
-  processes and GPU visibility. `score` runs it first and stops on any miss.
+  processes, GPU visibility and the main-block rule, with the benchmark's own limits and
+  interpreter. `score` runs it first and stops on any miss.
 
 **CB-VALIDATE.** Before any generation, the canonical solutions run through the same sandbox.
-Every one must pass except the excluded tasks, and each excluded task must still fail.
+Every one must pass except the excluded tasks, and each excluded task must still fail. Every scored
+task's canonical solution must also pass its base test.
 `generate` refuses a run without a good validation and a sandbox check.
 
 **CB-RUN.** Two passes. The second pass checks that greedy decoding gives byte-identical
 replies.
-- **The time a pass takes:** about 20 minutes on the two A6000s, from s80's 20.7 tok/s decode on
-  one card, plus a few minutes to score.
+- **The time a pass takes:** with thinking off, about 40 minutes for HumanEval+ on the two A6000s
+  (measured: a mean of about 530 new tokens, 25 s per task per card), plus a few minutes to score.
 
 **CB-RECORD.** What is kept, and where.
 - **Run store:** `$WEAVER_TRAIN_CODEBENCH_STORE/<run>/`, not in git. It holds:
@@ -155,7 +186,7 @@ replies.
     set -a; . ./.env; set +a
     python scripts/codebench/codebench.py sandbox-check RUN
     python scripts/codebench/codebench.py validate RUN
-    python scripts/codebench/codebench.py generate RUN --pass 1     # GPU: waits for the go
+    python scripts/codebench/codebench.py generate RUN --pass 1 --thinking off   # GPU
     python scripts/codebench/codebench.py score RUN --pass 1
     python scripts/codebench/codebench.py report RUN --record NAME
 
