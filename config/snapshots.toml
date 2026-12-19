@@ -43,3 +43,23 @@ frozen_on = "2026-12-19"
 caveats = [
   "No task date field. Published 2021-07, so every task predates the models' training cutoffs: contamination is not excluded, and only the agent-minus-baseline difference is read.",
 ]
+
+[snapshots."bigcodebench-hard-2026-12-19"]
+description = "BigCodeBench-Hard v0.1.4, all 148 library-heavy Python tasks, each with its own unittest suite. s121 (docs/codebench-brief.md)."
+source = "bigcodebench-hard"
+files = ["data/v0.1.4-*.parquet"]
+id_field = "task_id"
+frozen_on = "2026-12-19"
+caveats = [
+  "No task date field. BigCodeBench was published 2024-06 (Hard 2024-09, v0.1.4 2025-02), before the models' training cutoffs: contamination is not excluded, and only the agent-minus-baseline difference is read.",
+]
+
+[snapshots."bigcodebench-2026-12-19"]
+description = "BigCodeBench v0.1.4, all 1140 Python tasks across 139 libraries, each with its own unittest suite. s121 (docs/codebench-brief.md)."
+source = "bigcodebench"
+files = ["data/v0.1.4-*.parquet"]
+id_field = "task_id"
+frozen_on = "2026-12-19"
+caveats = [
+  "No task date field. Published 2024-06 (v0.1.4 2025-04), before the models' training cutoffs: contamination is not excluded, and only the agent-minus-baseline difference is read.",
+]
