@@ -355,26 +355,19 @@ def card_order(bus_list: list[str], pass_no: int) -> list[str]:
     return bus_list[s:] + bus_list[:s]
 
 
-def host_buses() -> dict[str, str]:
-    """The host's bus id of each guest bus, from WEAVER_TRAIN_CODEBENCH_HOST_BUSES ("guest=host,...").
-    The guest cannot see it; without the mapping it is recorded as unknown."""
-    raw = os.environ.get("WEAVER_TRAIN_CODEBENCH_HOST_BUSES", "")
-    return dict(x.strip().split("=", 1) for x in raw.split(",") if "=" in x)
-
-
 def card_identity(bus_list: list[str]) -> dict[str, dict]:
-    """CB-CARDS: each card as the guest sees it (bus, nvidia-smi index, serial, UUID) and its host bus."""
+    """CB-CARDS: each card as this machine sees it: bus, nvidia-smi index, serial and UUID. The UUID names
+    the physical card. The serial stays in the run store; the committed record leaves it out."""
     out = subprocess.run(["nvidia-smi", "--query-gpu=index,pci.bus_id,serial,uuid,name", "--format=csv,noheader"],
                          capture_output=True, text=True, check=True).stdout
     seen = {}
     for line in out.strip().splitlines():
         idx, bus, serial, uuid, name = [x.strip() for x in line.split(",")]
         seen[bus.upper()] = {"guest_bus": bus, "guest_index": int(idx), "serial": serial, "uuid": uuid, "name": name}
-    hb = {k.upper(): v for k, v in host_buses().items()}
     facts = {}
     for b in bus_list:
         require(b.upper() in seen, f"CB-CARDS: no card on bus {b}")
-        facts[b] = {**seen[b.upper()], "host_bus": hb.get(b.upper())}
+        facts[b] = seen[b.upper()]
     return facts
 
 
@@ -680,7 +673,8 @@ def record(rep: dict, run: dict, pass_metas: list[dict]) -> dict:
             "server": {k: m0["server"][k] for k in ("version", "build_info", "context", "flags", "cache_off_flags",
                                                     "seed")},
             "decode": m0["decode"], "thinking": m0["thinking"], "prompt": m0["prompt"],
-            "cards": [[{"card": c["card"], "bus": c["bus"], "identity": c.get("identity"),
+            "cards": [[{"card": c["card"], "bus": c["bus"],
+                        "identity": {k: v for k, v in (c.get("identity") or {}).items() if k != "serial"} or None,
                         "device_line": (c.get("server") or {}).get("device_line")} for c in m["cards"]]
                       for m in pass_metas],
             "card_shift": [m.get("card_shift", 0) for m in pass_metas],

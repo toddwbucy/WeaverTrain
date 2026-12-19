@@ -238,10 +238,9 @@ replies.
 turned. Pass k takes the card list turned by k-1, so with two cards each problem runs on the other
 card from its first pass. This was Todd's request (2026-12-19). The determinism check then shows
 that the two A6000s give the same replies, not only that one card repeats itself.
-- **What each pass records:** each card's guest bus, guest nvidia-smi index, serial and UUID, and
-  its host bus. The guest cannot see the host bus, so it is recorded only when
-  `WEAVER_TRAIN_CODEBENCH_HOST_BUSES` gives the mapping (`guest=host,...`), and is otherwise empty.
-  The serial and UUID tie each record to the physical card either way.
+- **What each pass records:** each card's bus, nvidia-smi index, serial and UUID. The UUID names
+  the physical card. The committed record keeps the bus, the index and the UUID, and the serial
+  stays in the run store.
 - **What each reply records:** its card, and from 2026-12-19 its generated token ids.
 - **The report:** it says how many problems ran on another card, and lists every reply that
   differs, with its first differing token, or its first differing character for a pass from

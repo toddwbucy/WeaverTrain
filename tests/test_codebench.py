@@ -457,3 +457,12 @@ def test_report_takes_a_repeat_pass_over_fewer_problems(tmp_path):
     assert d["tasks"] == 1 and d["identical_replies"] == 1 and d["status_changes"] == []
     assert rep["per_task"]["A/0"] == ["pass", None] and rep["per_task"]["A/1"] == ["fail", "fail"]
     assert rep["passes"][1]["pass_at_1"] == 0.0
+
+
+def test_record_keeps_the_card_uuid_but_not_its_serial(tmp_path):
+    out = fake_run(tmp_path, {1: {"A/0": "pass"}})
+    meta = json.loads((out / "pass-1" / "pass.json").read_text())
+    meta["cards"][0]["identity"] = {"guest_bus": "b0", "guest_index": 0, "uuid": "GPU-u", "serial": "123", "name": "A"}
+    rec = cb.record(cb.report(CFG, out), json.loads((out / "RUN.json").read_text()), [meta])
+    assert rec["cards"][0][0]["identity"] == {"guest_bus": "b0", "guest_index": 0, "uuid": "GPU-u", "name": "A"}
+    assert "123" not in json.dumps(rec) and "host_bus" not in json.dumps(rec)
