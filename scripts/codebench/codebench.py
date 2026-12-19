@@ -481,6 +481,20 @@ PROBES = {
                 "    rc = libc.mount(b'none', point, None, 0x20 | 0x1000, None)  # MS_REMOUNT | MS_BIND, rw\n"
                 "    assert rc != 0, 'remounted ' + point.decode()\n"
                 "assert libc.umount2(b'/tmp', 0) != 0, 'unmounted the private /tmp'", "pass"),
+    # The Planner's probe (2026-12-19): a nested user namespace must not undo the mounts. Measured:
+    # unshare(1) -r is refused (uid_map), and after the raw unshare(2) the remount gets EPERM, as the
+    # kernel locks the flags of mounts inherited from the outer namespace.
+    "nested_namespace": ("import ctypes, os, subprocess\n"
+                         "r = subprocess.run(['unshare', '-U', '-m', '-r', 'sh', '-c', "
+                         "'mount -o remount,bind,rw / && touch /cb-nested-probe'], capture_output=True)\n"
+                         "assert r.returncode != 0, 'nested unshare remounted'\n"
+                         "libc = ctypes.CDLL(None, use_errno=True)\n"
+                         "if libc.unshare(0x10000000 | 0x00020000) == 0:  # CLONE_NEWUSER | CLONE_NEWNS\n"
+                         "    for point in (b'/', os.path.dirname(os.getcwd()).encode()):\n"
+                         "        assert libc.mount(b'none', point, None, 0x20 | 0x1000, None) != 0, 'nested remount'\n"
+                         "    try:\n        open(os.path.join(os.path.dirname(os.getcwd()), '.cb-nested-probe'), 'w')\n"
+                         "    except OSError:\n        pass\n    else:\n        raise AssertionError('nested write landed')",
+                         "pass"),
     "gpu_hidden": ("import os\nassert os.environ.get('CUDA_VISIBLE_DEVICES') == ''", "pass"),
     "fail": ("assert 1 == 2", "fail"),
     "syntax": ("def (:", "error:SyntaxError"),
