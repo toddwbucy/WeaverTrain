@@ -2,8 +2,9 @@
 
 **Date:** 2026-12-19. **Parent:** hub goal g20, the first working agent, a coding agent.
 The plan was accepted on 2026-12-19, with the scorer "A plus base". The operator added
-BigCodeBench-Hard and asked for thinking off and on, on both benchmarks. BigCodeBench's
-environment and scorer are in an addendum that waits for its go.
+BigCodeBench-Hard and asked for thinking off and on, on both benchmarks. The weekend notes add the
+full BigCodeBench. The addendum's answers (2026-12-19) cover the evaluation environment, our own
+executor for BigCodeBench, the complete split and the thinking-on budget.
 
 Clause names, file paths, keys and code spans are technical names.
 
@@ -28,6 +29,44 @@ with a docstring, and each has its own test program.
 - **One benchmark is one entry** under `[benchmarks.<name>]` in `config/codebench.toml`. It names
   the snapshot, the prompt, entry-point and test fields, and the call that runs the test. A
   second benchmark of the same shape is a new entry, not new code.
+
+**CB-BCB.** BigCodeBench v0.1.4: Hard (148 tasks) and the full set (1140), each task with its
+own `unittest` suite.
+- **Sources:** HF `bigcode/bigcodebench-hard` at `298d2cc7b96612e15e47313c3603ee124cee0c1f` and
+  `bigcode/bigcodebench` at `b74c0d0bf70d2c0bc459be537895cca163007f1a`, the v0.1.4 split only.
+- **Snapshots:** `bigcodebench-hard-2026-12-19` and `bigcodebench-2026-12-19`.
+- **The prompt:** the "complete" split's `complete_prompt` (signature and docstring, the same shape
+  as HumanEval+), under the same instruction. BigCodeBench's own chat codegen uses that
+  instruction too.
+- **The call:** load `TestCases`, run the suite, and pass only if every test passes, as the
+  official `unsafe_execute` does. The failing tests' names and last lines go to the record.
+- **Limits and variables:** the official ones, which are each benchmark's own `[sandbox]` and
+  `env`:
+  - 240 s of wall clock and CPU per task (`TIMEOUT_LIMIT`), 30 GiB of address space, 10 MiB of
+    stack;
+  - `TZ=UTC`, `TF_CPP_MIN_LOG_LEVEL=3`, `TF_ENABLE_ONEDNN_OPTS=0`, and `MPLBACKEND=Agg` for a
+    headless matplotlib;
+  - 1024 processes, because threads count, and tensorflow's pools pass 64. The official harness
+    sets no cap.
+- **Not official:** as for HumanEval+, this is our own executor. The numbers are compared only with
+  our own later runs.
+
+**CB-BCB-ENV.** BigCodeBench's programs run under their own evaluation environment, never the
+training venv.
+- **The project:** `envs/codebench-bcb/` (pyproject plus `uv.lock`, CPython 3.10.22, as the
+  official image).
+- **The pins:** the official `Requirements/requirements-eval.txt` at bigcode-project/bigcodebench
+  `09dd993f`, with repeated lines dropped. The lock covers Linux x86_64 only.
+- **The install:** `uv sync --frozen --no-install-project` into
+  `$WEAVER_TRAIN_CODEBENCH_BCB_ENV`, with the interpreter at `$WEAVER_TRAIN_CODEBENCH_BCB_PYTHON`.
+  169 packages, 2.7 GB with the interpreter.
+- **The record:** `scripts/codebench/bcb_env.py fingerprint` makes both trees read-only and hashes
+  every file and link. `manifests/environments/codebench-bcb.json` holds the tree hash, the counts
+  and the project files' hashes. The full listing lies read-only beside the environment.
+- **Every use:** `validate`, `sandbox-check` and `score` run `bcb_env.py verify` (a full sha256)
+  before any program runs.
+- **No network at run time.** A task whose canonical solution needs the network, or data the
+  environment lacks, fails validation and is excluded with its reason (CB-EXCLUDE).
 
 **CB-CONTAMINATION.** HumanEval was published in 2021 and HumanEval+ in 2023. Both predate the
 model's training, so the absolute score is not evidence of capability. Only the
@@ -140,7 +179,10 @@ Each program runs once in the sandbox on the HumanEval+ test, and once more on t
 namespace.
 - **No network.** The program has only a loopback interface, and it is down.
 - **File system:** read-only everywhere but one throwaway folder per problem, which is deleted
-  afterwards.
+  afterwards, and a private `/tmp`.
+  - The private `/tmp` is a fresh, empty 256 MiB tmpfs that only the sandbox's mount namespace
+    sees, and it goes with it. Some BigCodeBench tasks write to `/tmp`. The host's `/tmp` stays
+    read-only under it and is never visible. A work folder under `/tmp` is refused.
   - A mount that refuses the read-only remount is hidden under an empty read-only tmpfs.
   - The sandbox refuses to run if any visible writable mount is left, or if a write probe in a
     usual place works.
@@ -157,8 +199,8 @@ namespace.
   variables (`env`) and its own interpreter (`python_env`, an evaluation environment). The
   repository's venv is the default.
 - **Self-test:** `sandbox-check` runs probes for network, writes, memory, CPU, wall clock,
-  processes, GPU visibility and the main-block rule, with the benchmark's own limits and
-  interpreter. `score` runs it first and stops on any miss.
+  processes, GPU visibility, the private `/tmp` and the main-block rule, with the benchmark's own
+  limits and interpreter. The memory and process probes go past the run's own limits. `score` runs it first and stops on any miss.
 
 **CB-VALIDATE.** Before any generation, the canonical solutions run through the same sandbox.
 Every one must pass except the excluded tasks, and each excluded task must still fail. Every scored
