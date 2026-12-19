@@ -10,8 +10,12 @@ one BLAS thread and no visible GPU. stdin is empty; stdout and stderr go to file
 (capped by the file-size limit) and only their tails are kept. A program past the wall-clock
 cap is killed with its whole process group. The folder is deleted afterwards.
 
-A program reports through a sentinel line that carries a nonce it cannot know in advance:
-<nonce>:pass, <nonce>:fail (an AssertionError from the test), <nonce>:error:<type>.
+The folder holds two files. solution.py is the program under test: the code, then the test.
+program.py is the runner. It executes solution.py as a module named __cb_solution__, never as
+__main__, so a solution's own `if __name__ == "__main__":` block does not run. Then it executes
+the call in that module. Every exception from either step is caught, and the runner reports
+through a sentinel line that carries a nonce the program cannot know in advance:
+<nonce>:pass, <nonce>:fail (an AssertionError), <nonce>:error:<type>.
 """
 
 from __future__ import annotations
@@ -30,11 +34,17 @@ SYSTEM_PYTHON = "/usr/bin/python3"
 SANDBOX_REFUSED = 9
 TAIL = 2000
 
-RUNNER = """
+RUNNER = """import sys as _cb_sys
+import types as _cb_types
 
-import sys as _cb_sys
+_cb_m = _cb_types.ModuleType("__cb_solution__")
+_cb_m.__file__ = "solution.py"
+_cb_sys.modules["__cb_solution__"] = _cb_m
 try:
-    {call}
+    with open("solution.py", encoding="utf-8") as _cb_f:
+        _cb_src = _cb_f.read()
+    exec(compile(_cb_src, "solution.py", "exec"), _cb_m.__dict__)
+    exec(compile({call!r}, "<call>", "exec"), _cb_m.__dict__)
 except AssertionError:
     print("\\n{nonce}:fail", flush=True)
     _cb_sys.exit(3)
@@ -55,12 +65,14 @@ def command(limits: dict, python: str, work: Path) -> list[str]:
             SYSTEM_PYTHON, "-I", str(INIT), str(work), "--",
             "/usr/bin/prlimit", f"--as={limits['address_space_mib'] * mib}", f"--cpu={limits['cpu_seconds']}:{limits['cpu_seconds'] + 5}",
             f"--nproc={limits['processes']}", f"--fsize={limits['file_size_mib'] * mib}",
-            f"--nofile={limits['open_files']}", "--core=0", "--",
+            f"--nofile={limits['open_files']}", "--core=0",
+            *([f"--stack={limits['stack_mib'] * mib}"] if limits.get("stack_mib") else []), "--",
             python, "-I", "-B", "program.py"]
 
 
-def environment(work: Path) -> dict:
-    return {"PATH": "/usr/bin:/bin", "HOME": str(work), "TMPDIR": str(work), "LANG": "C.UTF-8",
+def environment(work: Path, extra: dict | None = None) -> dict:
+    """A benchmark's own variables first; the fixed ones below always win."""
+    return {**(extra or {}), "PATH": "/usr/bin:/bin", "HOME": str(work), "TMPDIR": str(work), "LANG": "C.UTF-8",
             "PYTHONHASHSEED": "0", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
             "MKL_NUM_THREADS": "1", "CUDA_VISIBLE_DEVICES": ""}
 
@@ -92,16 +104,19 @@ def status_of(rc: int | None, out: str, nonce: str, timed_out: bool) -> str:
     return f"exit:{rc}"
 
 
-def run(program: str, limits: dict, python: str, root: Path, nonce: str, name: str = "task") -> dict:
-    """Run PROGRAM (a full source text) in a fresh folder under ROOT and delete the folder."""
+def run(program: dict[str, str], limits: dict, python: str, root: Path, nonce: str, name: str = "task",
+        extra_env: dict | None = None) -> dict:
+    """Run PROGRAM (file name to text: program.py, the runner, and solution.py) in a fresh folder
+    under ROOT, and delete the folder."""
     root.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=f"{name}-", dir=root))
     try:
-        (work / "program.py").write_text(program, encoding="utf-8")
+        for fname, text in program.items():
+            (work / fname).write_text(text, encoding="utf-8")
         t0 = time.time()
         timed_out = False
         with open(work / "stdout", "wb") as so, open(work / "stderr", "wb") as se:
-            proc = subprocess.Popen(command(limits, python, work), env=environment(work), stdin=subprocess.DEVNULL,
+            proc = subprocess.Popen(command(limits, python, work), env=environment(work, extra_env), stdin=subprocess.DEVNULL,
                                     stdout=so, stderr=se, start_new_session=True)
             try:
                 rc = proc.wait(timeout=limits["wall_seconds"])
@@ -122,5 +137,6 @@ def run(program: str, limits: dict, python: str, root: Path, nonce: str, name: s
             raise SandboxError(f"CB-SANDBOX: the folder {work} was not removed")
 
 
-def program_text(body: str, test: str, call: str, nonce: str) -> str:
-    return f"{body}\n\n{test}\n" + RUNNER.format(call=call, nonce=nonce)
+def program_text(body: str, test: str, call: str, nonce: str) -> dict[str, str]:
+    """The folder's two files: solution.py (the code, then the test) and program.py (the runner)."""
+    return {"solution.py": f"{body}\n\n{test}\n", "program.py": RUNNER.format(call=call, nonce=nonce)}

@@ -37,13 +37,14 @@ temperature = 0
 top_k = 1
 samplers = ["top_k"]
 budget = 1024             # new tokens, thinking off
-# CB-THINK: Todd's pick, pending (s121 answers, item 2). Until then: off, and no GPU pass.
+# CB-THINK: Todd measures both (2026-12-19). A run picks with generate --thinking off|on, fixed in
+# its RUN.json at the first pass. This key is the default and stays false.
 enable_thinking = false
 think_end = "<|im_start|>assistant\n<think></think>"   # the render's end with thinking off
-think_open = "<|im_start|>assistant\n"                 # the render's end with thinking on
+think_open = "<|im_start|>assistant\n<think>\n"     # the render's end with thinking on (the template opens the block)
 think_close = "</think>"
-budget_thinking = 6144    # new tokens, thinking on; the context must hold the prompt plus this
-context_thinking = 16384  # the server context with thinking on
+budget_thinking = 32768   # new tokens, thinking on: generous, so no answer is cut short (proposed 2026-12-19)
+context_thinking = 40960  # the server context with thinking on: the prompt plus the budget (one card fits 73728)
 
 [prompt]
 # CB-PROMPT: EvalPlus's instruction for chat models (evalplus 0.3.1, codegen.py and
@@ -78,6 +79,12 @@ test_field = "test"
 # The program run in the sandbox: the problem's preamble (its text before the entry point's
 # def, when the reply defines the entry point itself; otherwise the whole prompt), the code,
 # the test, then the call.
+call = "check({entry_point})"
+# CB-BASE-TESTS: the original HumanEval tests, for the base number beside the HumanEval+ one
+# (the Planner's ruling "A plus base"). Joined by task_id; the program body is the same.
+[benchmarks.humanevalplus.base]
+snapshot = "openai-humaneval-2026-12-19"
+test_field = "test"
 call = "check({entry_point})"
 # CB-EXCLUDE: tasks no solution can pass in this source. They are not scored, and validate
 # requires their canonical solution to still fail, so the defect stays the recorded one.

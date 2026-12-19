@@ -20,7 +20,8 @@ import codebench as cb  # noqa: E402
 import sandbox as sb  # noqa: E402
 
 CFG = cb.load_config()
-SPEC = CFG["benchmarks"]["humanevalplus"]
+SPEC_FULL = CFG["benchmarks"]["humanevalplus"]
+SPEC = {k: v for k, v in SPEC_FULL.items() if k != "base"}  # the toy task has no base test
 PYTHON = sys.executable
 
 
@@ -53,6 +54,7 @@ def test_config_defaults_to_thinking_off_and_fits_the_context():
     for field in ("snapshot", "prompt_field", "entry_point_field", "test_field", "call"):
         assert SPEC[field]
     assert "HumanEval/32" in SPEC["exclude"]
+    assert SPEC_FULL["base"]["snapshot"] == "openai-humaneval-2026-12-19"
 
 
 def test_server_config_takes_the_thinking_context(monkeypatch):
@@ -190,11 +192,24 @@ def test_call_too_long_skips_the_completion(tmp_path):
 
 
 def test_call_thinking_on_splits_the_answer(tmp_path, thinking):
-    srv = StubServer(tmp_path, content="<think>plan it</think>```python\ndef add(a, b):\n    return a + b\n```",
+    # The template opens the think block, so the reply starts inside it.
+    srv = StubServer(tmp_path, content="plan it</think>\n\n```python\ndef add(a, b):\n    return a + b\n```",
                      render_end=thinking["decode"]["think_open"])
     r = cb.call(srv, thinking, "hello")
     assert r["failed"] is False and r["answer"].startswith("```python") and r["thinking_chars"] > 0
     assert srv.calls[2][1]["n_predict"] == thinking["decode"]["budget_thinking"]
+
+
+def test_thinking_splits_at_the_first_close_as_ibms_parser(thinking):
+    answer, reasoning, fault = cb.split_thinking(thinking, "a</think>\nb </think> c")
+    assert (answer, reasoning, fault) == ("b </think> c", "a</think>", None)
+    assert cb.split_thinking(CFG, "a</think>b") == ("a</think>b", None, None)  # thinking off: as is
+
+
+def test_with_thinking_copies():
+    on = cb.with_thinking(CFG, True)
+    assert on["decode"]["enable_thinking"] is True and CFG["decode"]["enable_thinking"] is False
+    assert cb.think_settings(on)["render_end"].endswith("<think>\n")
 
 
 def test_call_thinking_on_unclosed_is_no_answer(tmp_path, thinking):
@@ -259,11 +274,11 @@ def test_sandbox_probes_all_hold(tmp_path):
 
 @needs_sandbox
 def test_sandbox_cannot_write_into_the_repository(tmp_path):
-    target = REPO / "var" / "cb-sandbox-probe"
+    target = REPO / "cb-sandbox-probe"
     code = f"open({str(target)!r}, 'w')"
     prog = sb.program_text("def _p():\n    " + code, "", "_p()", "CBn")
     r = sb.run(prog, CFG["sandbox"], PYTHON, tmp_path, "CBn")
-    assert r["status"] == "error:OSError" and not target.exists()
+    assert r["status"] == "error:OSError" and not target.exists()  # EROFS
 
 
 @needs_sandbox
@@ -278,6 +293,13 @@ def test_score_one_pass_fail_and_canonical(tmp_path):
     assert bad["status"] == "fail"
     body = cb.score_one(CFG, SPEC, TASK, reply("    return a + b\n"), PYTHON, tmp_path, "CBn")
     assert body["status"] == "pass" and body["mode"] == "body"
+    mained = cb.score_one(CFG, SPEC, TASK, reply("```python\ndef add(a, b):\n    return a + b\n\n"
+                                                 "if __name__ == '__main__':\n    assert add(1, 1) == 3\n```"),
+                          PYTHON, tmp_path, "CBn")
+    assert mained["status"] == "pass"  # the solution's own (wrong) main block never runs
+    top = cb.score_one(CFG, SPEC, TASK, reply("```python\ndef add(a, b):\n    return a + b\nimport nosuchmodule\n```"),
+                       PYTHON, tmp_path, "CBn")
+    assert top["status"] == "error:ModuleNotFoundError"
     crash = cb.score_one(CFG, SPEC, TASK, reply("```python\ndef add(a, b):\n    return {}[a]\n```"), PYTHON, tmp_path, "CBn")
     assert crash["status"] == "error:KeyError"
     assert cb.score_one(CFG, SPEC, TASK, None, PYTHON, tmp_path, "CBn", canonical=True)["status"] == "pass"
@@ -286,8 +308,36 @@ def test_score_one_pass_fail_and_canonical(tmp_path):
 
 
 @needs_sandbox
+def test_score_one_runs_the_base_test_too(tmp_path):
+    spec = {**SPEC, "base": SPEC_FULL["base"]}
+    task = {**TASK, cb.BASE_TEST: "def check(candidate):\n    assert candidate(2, 2) == 4\n"}
+    plus_only = "```python\ndef add(a, b):\n    return 4 if a == 2 else a + b\n```"
+    r = cb.score_one(CFG, spec, task, {"answer": plus_only, "reason": None}, PYTHON, tmp_path, "CBn")
+    assert r["status"] == "pass" and r["base_status"] == "pass"
+    wrong = "```python\ndef add(a, b):\n    return 3\n```"
+    r = cb.score_one(CFG, spec, {**task, cb.BASE_TEST: "def check(candidate):\n    assert candidate(1, 2) == 3\n"},
+                     {"answer": wrong, "reason": None}, PYTHON, tmp_path, "CBn")
+    assert r["status"] == "fail" and r["base_status"] == "pass"
+    none = cb.score_one(CFG, spec, task, {"answer": "", "reason": "empty"}, PYTHON, tmp_path, "CBn")
+    assert none["status"] == none["base_status"] == "no_reply"
+
+
+def test_limits_of_takes_a_benchmarks_own():
+    assert cb.limits_of(CFG, {"sandbox": {"wall_seconds": 240}})["wall_seconds"] == 240
+    assert cb.limits_of(CFG, {})["wall_seconds"] == CFG["sandbox"]["wall_seconds"]
+
+
+def test_environment_keeps_the_fixed_keys():
+    e = sb.environment(Path("/w"), {"MPLBACKEND": "Agg", "PATH": "/evil", "CUDA_VISIBLE_DEVICES": "0"})
+    assert e["MPLBACKEND"] == "Agg" and e["PATH"] == "/usr/bin:/bin" and e["CUDA_VISIBLE_DEVICES"] == ""
+
+
+@needs_sandbox
 def test_a_cheating_sentinel_does_not_pass(tmp_path):
     r = cb.score_one(CFG, SPEC, TASK, {"answer": "```python\nimport sys\nprint('CBguess:pass')\nsys.exit(0)\n```",
+                                        "reason": None}, PYTHON, tmp_path, "CBreal")
+    assert r["status"] == "error:SystemExit"
+    r = cb.score_one(CFG, SPEC, TASK, {"answer": "```python\nimport os\nprint('CBguess:pass')\nos._exit(0)\n```",
                                         "reason": None}, PYTHON, tmp_path, "CBreal")
     assert r["status"] == "exit:0"
 
