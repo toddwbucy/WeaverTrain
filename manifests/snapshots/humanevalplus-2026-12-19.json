@@ -1,0 +1,28 @@
+{
+  "kind": "snapshot",
+  "name": "humanevalplus-2026-12-19",
+  "files": [
+    {
+      "path": "SNAPSHOT.json",
+      "size": 1000,
+      "sha256": "f0f72c3e80d64b3c2c909bfa071dec631e0c8f02aabfe51ae5212044f91f5af5",
+      "upstream": null
+    },
+    {
+      "path": "tasks.jsonl",
+      "size": 11002856,
+      "sha256": "41202c497da5a981c89854232399805949e7ce9810980ff105dfe84e85a98ff5",
+      "upstream": null
+    }
+  ],
+  "source": {
+    "from": "humanevalplus",
+    "repo_id": "evalplus/humanevalplus",
+    "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b"
+  },
+  "local_dir_name": "humanevalplus-2026-12-19",
+  "schema": "weaver-train/tree-manifest/v1",
+  "created_at": "2026-12-19T16:13:29+00:00",
+  "tree_hash": "fc64e008e4780dd73d8048170276f3c986bc68426466bbaba1478465badcdde8",
+  "total_bytes": 11003856
+}

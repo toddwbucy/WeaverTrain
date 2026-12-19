@@ -29,3 +29,12 @@ repo_id = "nebius/SWE-rebench-V2"
 repo_type = "dataset"
 revision = "10483de0f50fe5da545942705a76c6150171af7f"
 local_dir = "nebius--SWE-rebench-V2"
+
+[benchmarks."humanevalplus"]
+# s121 (docs/codebench-brief.md): HumanEval+ (EvalPlus), 164 Python function problems scored
+# by their own tests. Published 2023-2024: every task predates the models' cutoffs, so only
+# the agent-minus-baseline difference is read (docs/decisions.md, 2026-10-31 Rust ruling).
+repo_id = "evalplus/humanevalplus"
+repo_type = "dataset"
+revision = "d32357cf319e50e9c8d8dab5ea876c72b0fd321b"
+local_dir = "evalplus--humanevalplus"

@@ -21,3 +21,15 @@ caveats = [
   "No task date field. The dataset was published 2025-04, so every task predates both models' training cutoffs (2025-10-02 release, 2025-11-28 post-training): contamination is not excluded.",
   "No post-cutoff Rust tasks with runnable environments were found in any source checked on 2026-10-31 (Multi-SWE-bench, SWE-rebench-V2: Rust ends 2025-07).",
 ]
+
+[snapshots."humanevalplus-2026-12-19"]
+description = "HumanEval+ (EvalPlus), all 164 Python function problems, each with its own test program. s121 (docs/codebench-brief.md)."
+source = "humanevalplus"
+files = ["data/*.parquet"]           # the configured split (2024-05-01). test.jsonl is an older upload
+                                     # (2024-01-22): 163 of its 164 test programs differ
+id_field = "task_id"
+frozen_on = "2026-12-19"
+caveats = [
+  "No task date field. HumanEval was published 2021-07 and HumanEval+ 2023-05, so every task predates the models' training cutoffs: contamination is not excluded, and only the agent-minus-baseline difference is read.",
+  "Each test program merges the original HumanEval inputs and the EvalPlus inputs, with the expected outputs written in: one pass/fail per task, no base/plus split.",
+]
