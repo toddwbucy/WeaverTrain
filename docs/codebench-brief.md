@@ -57,9 +57,14 @@ training venv.
   official image).
 - **The pins:** the official `Requirements/requirements-eval.txt` at bigcode-project/bigcodebench
   `09dd993f`, with repeated lines dropped. The lock covers Linux x86_64 only.
+- **One difference from the pins:** `setuptools==79.0.1`. The official image's base,
+  python:3.10-slim (docker-library/python `7cc547b3`), ships that version, and uv venvs leave
+  setuptools out. Without it, the lock pulled in 84.2.1 as a dependency, and that version has no
+  `pkg_resources`, which BigCodeBench/227 needs. That base image's Python is 3.10.22, the same as
+  ours.
 - **The install:** `uv sync --frozen --no-install-project` into
   `$WEAVER_TRAIN_CODEBENCH_BCB_ENV`, with the interpreter at `$WEAVER_TRAIN_CODEBENCH_BCB_PYTHON`.
-  169 packages, 2.7 GB with the interpreter.
+  169 packages, 2.8 GB with the interpreter.
 - **The record:** `scripts/codebench/bcb_env.py fingerprint` makes both trees read-only and hashes
   every file and link. `manifests/environments/codebench-bcb.json` holds the tree hash, the counts
   and the project files' hashes. The full listing lies read-only beside the environment.
@@ -180,8 +185,9 @@ namespace.
 - **No network.** The program has only a loopback interface, and it is down.
 - **File system:** read-only everywhere but one throwaway folder per problem, which is deleted
   afterwards, and a private `/tmp`.
-  - The private `/tmp` is a fresh, empty 256 MiB tmpfs that only the sandbox's mount namespace
-    sees, and it goes with it. Some BigCodeBench tasks write to `/tmp`. The host's `/tmp` stays
+  - The private `/tmp` (256 MiB) and `/dev/shm` (64 MiB) are fresh, empty tmpfs mounts that only
+    the sandbox's mount namespace sees, and they go with it. Some BigCodeBench tasks write to
+    `/tmp`, and multiprocessing needs `/dev/shm`. The host's `/tmp` stays
     read-only under it and is never visible. A work folder under `/tmp` is refused.
   - A mount that refuses the read-only remount is hidden under an empty read-only tmpfs.
   - The sandbox refuses to run if any visible writable mount is left, or if a write probe in a
@@ -198,8 +204,17 @@ namespace.
 - **Per benchmark:** a benchmark may name its own limits (`[benchmarks.<name>.sandbox]`), its own
   variables (`env`) and its own interpreter (`python_env`, an evaluation environment). The
   repository's venv is the default.
+- **Capabilities:** the program runs with every capability dropped for good, through `setpriv`:
+  an empty bounding set, no inheritable or ambient capabilities, `no_new_privs`, and locked
+  `noroot` securebits.
+  - Namespace root with its capabilities could remount the read-only mounts writable. Found
+    2026-12-19 by our own probe, before any model code ran.
+  - A nested user namespace does not get round this. `unshare -U -m -r` is refused, because it
+    cannot write the uid map. After the raw `unshare(2)`, the remount gets EPERM, because the
+    kernel locks the flags of mounts inherited from the outer namespace.
 - **Self-test:** `sandbox-check` runs probes for network, writes, memory, CPU, wall clock,
-  processes, GPU visibility, the private `/tmp` and the main-block rule, with the benchmark's own
+  processes, GPU visibility, the private `/tmp` and `/dev/shm`, multiprocessing, capabilities,
+  remounts, a nested namespace and the main-block rule, with the benchmark's own
   limits and interpreter. The memory and process probes go past the run's own limits. `score` runs it first and stops on any miss.
 
 **CB-VALIDATE.** Before any generation, the canonical solutions run through the same sandbox.
