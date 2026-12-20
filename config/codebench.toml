@@ -92,6 +92,7 @@ call = "check({entry_point})"
 "HumanEval/32" = "the test calls _poly(*candidate(*inp), inp): it unpacks the float that find_zero returns, so every solution raises TypeError (both the parquet and test.jsonl at d32357cf)"
 
 [benchmarks.bigcodebench-hard]
+budget = 1280  # thinking-off new tokens: bigcodebench generate.py's default at 09dd993f
 # CB-BCB: BigCodeBench-Hard v0.1.4, 148 tasks (Todd's pick, 2026-12-19).
 snapshot = "bigcodebench-hard-2026-12-19"
 prompt_field = "complete_prompt"   # the "complete" split (the Planner's pick), as HumanEval+
@@ -126,6 +127,7 @@ stack_mib = 10             # the official max_stack_limit
 processes = 1024           # threads count: tensorflow's pools pass 64; the official harness sets none
 
 [benchmarks.bigcodebench]
+budget = 1280  # thinking-off new tokens: bigcodebench generate.py's default at 09dd993f
 # CB-BCB: the full BigCodeBench v0.1.4, 1140 tasks (the Planner's weekend note, 2026-12-19).
 snapshot = "bigcodebench-2026-12-19"
 prompt_field = "complete_prompt"   # the "complete" split (the Planner's pick), as HumanEval+

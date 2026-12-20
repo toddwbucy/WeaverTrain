@@ -466,3 +466,11 @@ def test_record_keeps_the_card_uuid_but_not_its_serial(tmp_path):
     rec = cb.record(cb.report(CFG, out), json.loads((out / "RUN.json").read_text()), [meta])
     assert rec["cards"][0][0]["identity"] == {"guest_bus": "b0", "guest_index": 0, "uuid": "GPU-u", "name": "A"}
     assert "123" not in json.dumps(rec) and "host_bus" not in json.dumps(rec)
+
+
+def test_a_benchmark_may_set_its_own_thinking_off_budget():
+    cfg = cb.load_config()
+    for bench, want in (("humanevalplus", 1024), ("bigcodebench-hard", 1280), ("bigcodebench", 1280)):
+        spec = cb.bench_spec(cfg, bench)
+        assert cb.think_settings(cb.with_bench_budget(cb.with_thinking(cfg, False), spec))["budget"] == want
+        assert cb.think_settings(cb.with_bench_budget(cb.with_thinking(cfg, True), spec))["budget"] == 32768

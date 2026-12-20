@@ -134,7 +134,10 @@ code block:", then the stripped task prompt in a plain fence.
   reply.
 
 **CB-DECODE.** Greedy (temperature 0, top-k 1, seed 0), 1 sample per problem, pass@1.
-- **Thinking off:** 1024 new tokens, context 8192.
+- **Thinking off:** 1024 new tokens for HumanEval+, context 8192. BigCodeBench, Hard and full,
+  takes 1280 (`budget` in its config entry), which is its own generator's default at the pinned
+  commit (`bigcodebench/generate.py`, `max_new_tokens = 1280`). Todd's pick, 2026-12-20. A first
+  Hard run at 1024 cut about 18 % of its replies; it is kept in the store and marked superseded.
 - **Thinking on:** 32768 new tokens, context 40960 (proposed, so that no answer is cut short; one
   card holds 73728).
 - A reply that reaches its budget is marked, and still scored.

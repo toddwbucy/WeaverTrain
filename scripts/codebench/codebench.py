@@ -263,6 +263,15 @@ def with_thinking(cfg: dict, on: bool) -> dict:
     return out
 
 
+def with_bench_budget(cfg: dict, spec: dict) -> dict:
+    """CB-DECODE: a benchmark may set its own thinking-off budget (BigCodeBench's own generator uses
+    1280 new tokens); the thinking-on budget is shared."""
+    out = json.loads(json.dumps(cfg))
+    if "budget" in spec:
+        out["decode"]["budget"] = spec["budget"]
+    return out
+
+
 def server_config(cfg: dict) -> dict:
     """The grader server's view of this config: the context follows the thinking pick."""
     out = json.loads(json.dumps(cfg))
@@ -771,7 +780,7 @@ def main(argv=None) -> int:
             require(run.get("thinking") in (None, a.thinking),
                     f"CB-THINK: the run is thinking {run.get('thinking')}; every pass keeps its pick")
             run = update_run(out, thinking=a.thinking)
-            cfg = with_thinking(cfg, a.thinking == "on")
+            cfg = with_bench_budget(with_thinking(cfg, a.thinking == "on"), spec)
             base, facts = base_model(cfg)
             order = card_order(buses(), a.pass_no)
             todo, subset = split_excluded(spec, tasks)[0], None
