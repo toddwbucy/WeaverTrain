@@ -27,7 +27,9 @@ What it does, in order:
 1. Checks the sha256 of both release archives against the release's SHA256SUMS, and
    takes the lock file's sha256 for the manifest's third line.
 2. Writes the interpreter archive's `python/` content as the tree's root, leaving out
-   what the plan leaves out (LEFT_OUT below) and every `__pycache__` folder.
+   what the plan leaves out (LEFT_OUT below) and every `__pycache__` folder. Three
+   compiled files with a needed name that resolves nowhere are left out by exact path,
+   here and in step 3 (NEEDS_ABSENT_LIBRARY below).
 3. Copies the environment's `lib/python3.10/site-packages` content into the tree's,
    byte by byte, never as a hard link, without its `__pycache__` folders, and the
    environment's `share/` content into the tree's `share/` (the data files its
@@ -40,14 +42,15 @@ What it does, in order:
    nothing is removed; an entry that is no file, directory or link is removed. Every
    directory is set 0755 and every file 0755 (any execute bit) or 0644.
    A .pth file with a line that is an absolute path stops the build.
-6. With --pyc yes, compiles every .py file with the tree's own interpreter
-   (compileall, --invalidation-mode unchecked-hash, PYTHONHASHSEED=0). The path
-   recorded in each .pyc is the path under --pyc-prefix, not the build folder's.
-   Three things make the bytes the same on every run (compile_pyc says why each
-   is needed): the compiling interpreter is a second copy of the same archive,
-   run with -B, so its own imports never meet a .pyc; the sorted file list is cut
-   into fixed chunks, one process per chunk; and each process runs with address
-   randomisation off.
+6. With --pyc yes, compiles every .py file with a second copy of the tree's own
+   interpreter and writes each .pyc as hash-based and unchecked (PEP 552), so it
+   needs no source mtime. The path recorded in each .pyc is the path under
+   --pyc-prefix, not the build folder's. The bytes do not follow the build folder,
+   the environment or the job count: the compiling process clears CPython's type
+   cache before it marshals each code object, runs with PYTHONHASHSEED=0 and with
+   address randomisation off, reads and writes no .pyc of its own (-B), and takes
+   the sorted file list in fixed chunks, one process per chunk. compile_pyc says
+   what each of these is for and which of them were measured.
 7. Writes the manifest, rows sorted by path in byte order, and the tar file in the
    same order with every header field fixed.
 """
@@ -82,6 +85,20 @@ LEFT_OUT = {
     "idlelib": (f"{STDLIB}/idlelib/",),
     "turtledemo": (f"{STDLIB}/turtledemo/",),
 }
+# Left out by exact path, from either source: a compiled file with a needed name that
+# resolves nowhere. The installer refuses a tree with one unresolved name, and none of
+# the three loads where the baseline was scored, so no result rests on them.
+#   _crypt needs libcrypt.so.1 and numba's tbbpool needs libtbb.so.12, which the run
+#   box does not have. tensorflow-io's plugin needs libtensorflow_framework.so.2, which
+#   its own search path (two folders of its build, absent from the wheel) never reaches;
+#   no file of the tree needs the plugin, and TensorFlow imports its package only when
+#   TF_USE_MODULAR_FILESYSTEM is set.
+# Each must be met exactly once, or the build stops.
+NEEDS_ABSENT_LIBRARY = (
+    f"{STDLIB}/lib-dynload/_crypt.cpython-310-x86_64-linux-gnu.so",
+    f"{SITE}/numba/np/ufunc/tbbpool.cpython-310-x86_64-linux-gnu.so",
+    f"{SITE}/tensorflow_io_gcs_filesystem/core/python/ops/libtensorflow_io_gcs_filesystem.so",
+)
 
 
 class Stop(Exception):
@@ -117,6 +134,8 @@ def left_out_rule(rel):
     parts = rel.split("/")
     if "__pycache__" in parts:
         return "__pycache__"
+    if rel in NEEDS_ABSENT_LIBRARY:
+        return "needs-absent-library"
     if parts[0] == "bin" and len(parts) > 1 and (len(parts) != 2 or parts[1] not in KEPT_BIN):
         return "bin"
     for rule, prefixes in LEFT_OUT.items():
@@ -179,7 +198,9 @@ def copy_tree(source, dest_root, dest_rel, origin, left_out, jobs):
             if os.path.lexists(dest):
                 raise Stop(f"{os.path.relpath(dest, dest_root)} is in the interpreter archive and in {origin}")
             st = os.lstat(full)
-            if stat.S_ISLNK(st.st_mode):
+            if os.path.relpath(dest, dest_root) in NEEDS_ABSENT_LIBRARY:
+                left_out.append(("needs-absent-library", origin, os.path.relpath(dest, dest_root)))
+            elif stat.S_ISLNK(st.st_mode):
                 os.symlink(os.readlink(full), dest)
             elif stat.S_ISREG(st.st_mode):
                 files.append((full, dest, 0o755 if st.st_mode & 0o111 else 0o644))
@@ -324,33 +345,91 @@ NO_RANDOMIZE = ("import ctypes, os, sys\n"
                 "os.execv(sys.argv[1], sys.argv[1:])\n")
 
 
+# What one compiling process runs, as `python3.10 -B -S -s -c PYC_DRIVER TREE PREFIX LISTING`:
+# a .pyc file (PEP 552: the magic number, flags 1 for hash-based and unchecked, the
+# source's hash, the marshalled code) beside each file LISTING names relative to TREE.
+# compile_pyc says why the type cache is cleared before each marshal, and why nothing is
+# looked up by name between that and the marshal.
+PYC_DRIVER = """import importlib.util, marshal, os, sys
+tree, prefix, listing = sys.argv[1:4]
+magic, source_hash = importlib.util.MAGIC_NUMBER, importlib.util.source_hash
+clear_type_cache, dumps = sys._clear_type_cache, marshal.dumps
+with open(listing, encoding="utf-8") as f:
+    names = f.read().split("\\n")[:-1]
+for name in names:
+    full = os.path.join(tree, name)
+    with open(full, "rb") as f:
+        source = f.read()
+    try:
+        code = compile(source, prefix + "/" + name, "exec", dont_inherit=True)
+    except Exception as error:
+        print(name + ": " + type(error).__name__ + ": " + str(error), flush=True)
+        continue
+    head = magic + (1).to_bytes(4, "little") + source_hash(source)
+    folder, base = os.path.split(full)
+    cache = os.path.join(folder, "__pycache__")
+    os.makedirs(cache, exist_ok=True)
+    out = open(os.path.join(cache, base[:-3] + ".cpython-310.pyc"), "wb")
+    clear_type_cache()
+    data = dumps(code)
+    with out:
+        out.write(head + data)
+    del code, data, source
+"""
+
+
 def compile_pyc(archive, tree, work, lists, prefix, jobs):
     """Step 6: a .pyc beside every .py that compiles. Answers (compiled, not compiled).
 
     A .pyc is the marshal of a code object, and marshal's bytes follow the state of
-    the process that writes them: which strings it holds interned and how often each
-    is referenced (the FLAG_REF bit), and the order of a frozenset constant, which
-    follows its members' hashes. So, for the same bytes on every run:
+    the process that writes them: marshal sets a flag (FLAG_REF) on a string that
+    anything else in the process also holds, and writes a frozenset constant in the
+    order of its members' hashes. What each measure is for, and what was measured on
+    the build box, 2026-12-24, on this tree's 17,730 files:
 
-    - **The compiling interpreter is a second copy of the archive, run with -B.**
-      Compiled with the tree's own copy, a process starting while another writes the
-      standard library's .pyc files loads some of its own modules from them and some
-      from source, by chance, and without -B it writes timestamp .pyc files of its
-      own, which hold the build folder's path and which compileall then skips.
-    - **Fixed chunks of the sorted list, one process each**, so a file's bytes follow
-      the files before it in its chunk and nothing else. PYC_CHUNK is therefore part
-      of the tree's identity.
-    - **PYTHONHASHSEED=0** fixes the hash of every string, and **no address
-      randomisation** fixes the hash of None, which is its address: a frozenset
-      constant holding None is otherwise ordered by chance.
+    - **The type cache is cleared before each marshal.** CPython's attribute cache
+      keeps a reference to the name of each attribute it looked up, in a slot chosen
+      by the name's address, until another name lands in the slot. The interpreter's
+      io.py tries `from _io import _WindowsConsoleIO` at every start, so the cache
+      holds that name (sys._clear_type_cache() frees it; the garbage collector sees
+      no holder). Whether it still did when a file using the name once was marshalled
+      (_pytest/capture.py, zope/interface/common/tests/test_io.py) followed the
+      addresses of the process's strings: with compileall, each of twelve build
+      folder lengths, and each of eight lengths of one environment variable, gave one
+      of two byte strings, the same on every run of a setting, and with address
+      randomisation on the two came by chance. With the cache cleared and nothing
+      looked up by name from there to the marshal, the same chunks gave one result
+      over those folders, over three environment sizes and over twelve runs with
+      randomisation on. Without the clearing, 19 files' bytes change. compileall has
+      no place for the clearing, so the driver above writes the .pyc itself, in
+      PEP 552's layout, with the compile() call py_compile makes.
+    - **No address randomisation.** The hash of None is its address, and a frozenset
+      constant holding None is ordered by it. With randomisation on, the bytes of
+      two files changed from run to run (matplotlib/backends/backend_webagg_core.py,
+      numpy/typing/tests/data/pass/literal.py) and of no other file.
+    - **PYTHONHASHSEED=0.** Without it, twelve runs of one chunk gave twelve results,
+      nine files changing: the order of a frozenset of strings follows the seed.
+    - **The compiling interpreter is a second copy of the archive, run with -B**, so
+      it reads no .pyc and writes none. Not measured apart: the reason is that a
+      process compiled with the tree's own copy would load its own modules from the
+      .pyc files its neighbours were writing, or from source, by chance.
+    - **Fixed chunks of the sorted list, one process each, each file named relative
+      to the tree**, so what a process is given does not follow the job count.
+      PYC_CHUNK is part of the tree's identity: a file's bytes may follow the files
+      before it in its chunk. So is PYC_DRIVER's text: the names it uses are strings
+      the process holds (dropping the gc module from it changed 184 files' bytes).
+
+    Proven on one box and one kernel only. On another, None's address with
+    randomisation off may be another one, and the two files above may then differ.
     """
     tool = os.path.join(work, "tool")
     write_interpreter(archive, tool, [])
     sources = []
     for here, dirs, files in os.walk(tree):
         dirs.sort()
-        sources += [os.path.join(here, n) for n in files if n.endswith(".py") and os.path.isfile(os.path.join(here, n))]
-    sources.sort(key=lambda p: os.path.relpath(p, tree).encode())
+        sources += [os.path.relpath(os.path.join(here, n), tree) for n in files
+                    if n.endswith(".py") and os.path.isfile(os.path.join(here, n))]
+    sources.sort(key=lambda p: p.encode())
     os.makedirs(os.path.join(work, "pyc"))
     empty = os.path.join(work, "empty")
     os.mkdir(empty)
@@ -366,27 +445,29 @@ def compile_pyc(archive, tree, work, lists, prefix, jobs):
         # site-packages and the user's folder out of the compiling process.
         done = subprocess.run(
             [sys.executable, "-I", "-c", NO_RANDOMIZE,
-             python, "-B", "-S", "-s", "-m", "compileall", "-f", "-q", "-j", "1",
-             "--invalidation-mode", "unchecked-hash", "-s", tree, "-p", prefix, "-i", listing],
+             python, "-B", "-S", "-s", "-c", PYC_DRIVER, tree, prefix, listing],
             cwd=empty, env={"PYTHONHASHSEED": "0", "PATH": "/usr/bin:/bin", "LC_ALL": "C"},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if done.returncode != 0:
+            raise Stop(f"the compiling process of chunk {index} ended with status {done.returncode}: "
+                       + done.stdout.decode("utf-8", "replace")[-300:])
         return done.stdout
 
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
         logs = list(pool.map(one, enumerate(chunks)))
-    with open(os.path.join(lists, "pyc-compileall-output.txt"), "wb") as f:
+    with open(os.path.join(lists, "pyc-compile-output.txt"), "wb") as f:
         f.write(b"".join(logs))
     for here, dirs, files in os.walk(tool):
         if "__pycache__" in dirs:
             raise Stop("the compiling interpreter wrote a .pyc file of its own")
     compiled, failed = 0, []
-    for src in sources:
-        here, name = os.path.split(src)
+    for rel in sources:
+        here, name = os.path.split(os.path.join(tree, rel))
         cache = os.path.join(here, "__pycache__", name[:-3] + ".cpython-310.pyc")
         if os.path.isfile(cache):
             compiled += 1
         else:
-            failed.append(os.path.relpath(src, tree))
+            failed.append(rel)
     count = 0
     for here, dirs, files in os.walk(tree):
         if os.path.basename(here) == "__pycache__":
@@ -509,6 +590,9 @@ def build(a):
     summary["site_packages_files"] = copy_tree(site, tree, SITE, "site-packages", left_out, a.jobs)
     share = os.path.join(a.venv, "share")
     summary["share_files"] = copy_tree(share, tree, "share", "share", left_out, a.jobs) if os.path.isdir(share) else 0
+    met = sorted(rel for rule, _, rel in left_out if rule == "needs-absent-library")
+    if met != sorted(NEEDS_ABSENT_LIBRARY):
+        raise Stop(f"the files left out for a name that resolves nowhere are {met}, not {sorted(NEEDS_ABSENT_LIBRARY)}")
     summary["dist_info"] = sum(1 for n in os.listdir(os.path.join(tree, SITE)) if n.endswith(".dist-info"))
     print("step 3: site-packages,", summary["site_packages_files"], "files;", summary["dist_info"], "dist-info; share,",
           summary["share_files"], "files", flush=True)
