@@ -14,6 +14,11 @@ solution.py. Two things differ from the scoring run, and only these:
 stdout and stderr are not written to, so the status is read as in the scoring run. This script
 reads the whole of both streams and the traceback file before the folder is deleted.
 
+Each record of a task that ran also carries test_first_line: the line of solution.py, counted
+from 1 as a traceback counts it, at which the test's text begins. solution.py is the code under
+test, an empty line, then the test. A frame of solution.py on an earlier line is in the code
+under test, and a frame on that line or a later one is in the test.
+
 It writes to OUT:
   failure_text.jsonl   one line per task that did not pass: the tracebacks, stdout and stderr
   statuses.jsonl       task_id, the status here and the status in SCORES, for every task
@@ -107,7 +112,23 @@ def read_stream(path: Path) -> bytes | dict:
 
 
 STASH: dict[int, dict] = {}
-ORIG_TAIL, ORIG_RUN = sb.tail, sb.run
+ORIG_TAIL, ORIG_RUN, ORIG_PROGRAM = sb.tail, sb.run, sb.program_text
+
+
+class Program(dict):
+    """The scorer's two files, and the line of solution.py at which the test's text begins."""
+
+    test_first_line: int
+
+
+def program_text(body: str, test: str, call: str, nonce: str) -> Program:
+    """The scorer's files, unchanged. Beside them, the line the test begins at, counted as the
+    runner's compile counts it: the runner reads solution.py with every line end made a newline."""
+    program = Program(ORIG_PROGRAM(body, test, call, nonce))
+    before = body + "\n\n"
+    cb.require(program["solution.py"] == before + test + "\n", "FT: solution.py is not the code, an empty line, the test")
+    program.test_first_line = before.replace("\r\n", "\n").replace("\r", "\n").count("\n") + 1
+    return program
 
 
 def tail(path: Path) -> str:
@@ -152,7 +173,9 @@ def run(program, limits, python, root, nonce, name="task", extra_env=None) -> di
             continue
         tb = bounded(n.pop("traceback", "").encode("utf-8", errors="replace"))
         notes.append({**n, **{k: clean(v, swaps) if isinstance(v, str) else v for k, v in tb.items()}})
-    res["_ft"] = {"stdout": stream_record(box.get("stdout", b""), swaps), "stderr": stream_record(box.get("stderr", b""), swaps),
+    line = getattr(program, "test_first_line", None)
+    res["_ft"] = {**({"test_first_line": line} if line is not None else {}),
+                  "stdout": stream_record(box.get("stdout", b""), swaps), "stderr": stream_record(box.get("stderr", b""), swaps),
                   "tracebacks": notes, "traceback_file_bytes": box.get("note_bytes", 0),
                   **({"traceback_lines_unread": bad} if bad else {})}
     return res
@@ -185,7 +208,7 @@ def main(argv: list[str]) -> int:
     cb.require(sorted(replies) == sorted(t["task_id"] for t in scored) == sorted(first), "FT: the replies or scores are not the scored tasks")
     out.mkdir(parents=True)
     scorer_runner = sb.RUNNER
-    sb.RUNNER, sb.tail, sb.run = runner_text(), tail, run
+    sb.RUNNER, sb.tail, sb.run, sb.program_text = runner_text(), tail, run, program_text
     spec2 = {**spec, "call": call_text(spec["call"])}
     t0 = time.time()
     probes = cb.sandbox_check(cfg, python, out / "sandbox", spec2)   # with the changed runner: every probe as expected
@@ -219,6 +242,7 @@ def main(argv: list[str]) -> int:
         "status_differs_from_scores": differs,
         "not_passed": len(texts),
         "with_a_traceback": sum(1 for t in texts if t.get("tracebacks") or (t.get("base") or {}).get("tracebacks")),
+        "test_first_line": "the line of solution.py, counted from 1, at which the test's text begins",
         "keep_bytes": KEEP, "placeholders": ["WORK", "ENV", "PYTHON", "REPO", "HOME", "<nonce>"],
         "sandbox_probes_as_expected": all(v["want"] == v["got"] for v in probes.values()), "probes": len(probes),
         "limits": cb.limits_of(cfg, spec), "programs": cb.program_python(python), "code": cb.code_identity(),

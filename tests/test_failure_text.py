@@ -60,3 +60,35 @@ def test_read_stream_matches_bounded(tmp_path):
     (tmp_path / "s").write_bytes(data)
     assert ft.stream_record(ft.read_stream(tmp_path / "s"), []) == ft.bounded(data)
     assert ft.read_stream(tmp_path / "none") == b""
+
+
+def test_program_keeps_the_scorers_files_and_gives_the_line_the_test_begins_at():
+    program = ft.program_text("def f():\n    return 1", "assert f() == 2", "pass", "N")
+    assert dict(program) == sb.program_text("def f():\n    return 1", "assert f() == 2", "pass", "N")
+    assert program.test_first_line == 4          # two lines of code, an empty line, the test
+    assert ft.program_text("", "t", "pass", "N").test_first_line == 3
+    assert ft.program_text("a\n", "t", "pass", "N").test_first_line == 4
+
+
+def test_line_the_test_begins_at_is_the_line_a_traceback_gives(tmp_path):
+    """Every kind of line end in the code: the line given is the one the interpreter reports."""
+    import re
+    import subprocess
+    for body in ("def f():\n    return 1", "def f():\r\n    return 1\r\n", "x = 1\ry = 2\n\nz = 3\r", "x = '''a\x0cb\x1cc\u2028d'''"):
+        work = tmp_path / str(abs(hash(body)))
+        work.mkdir()
+        program = ft.program_text(body, "raise ValueError('the test, line one')", "pass", "N")
+        for name, text in program.items():
+            runner = ft.runner_text().format(call="pass", nonce="N") if name == "program.py" else text
+            (work / name).write_text(runner, encoding="utf-8")   # as the sandbox writes them
+        r = subprocess.run([sys.executable, "-I", "-B", "program.py"], cwd=work, capture_output=True, text=True)
+        assert r.stdout == "\nN:error:ValueError\n"
+        lines = re.findall(r'File \\"solution.py\\", line (\d+)', (work / ft.NOTE).read_text(encoding="utf-8"))
+        assert lines == [str(program.test_first_line)], body
+
+
+def test_run_writes_the_line_in_the_record(monkeypatch):
+    monkeypatch.setattr(ft, "ORIG_RUN", lambda *a: {"status": "fail"})
+    res = ft.run(ft.program_text("a\nb", "t", "pass", "N"), {}, "python", Path("."), "N")
+    assert res["_ft"]["test_first_line"] == 4 and list(res["_ft"])[0] == "test_first_line"
+    assert "test_first_line" not in ft.run({"solution.py": "x"}, {}, "python", Path("."), "N")["_ft"]
