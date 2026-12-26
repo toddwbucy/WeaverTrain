@@ -243,8 +243,9 @@ class Stub:
     def reply_parse_fault(self, *a):
         raise AssertionError("not expected")
 
-    def card_mib(self):
-        return 9000 + self.calls
+    def card_state(self):
+        return {"mib": 9000 + self.calls, "temp_c": 80.0 + self.calls, "clock_mhz": 1635, "watts": 249.5,
+                "thermal_slow_us": 1_000_000 + 2_500_000 * self.calls}
 
     def host_memory(self):
         return {"rss_mib": 700 + self.calls}
@@ -264,6 +265,11 @@ def test_every_reply_line_carries_the_loop_count_and_the_engine(tmp_path):
     assert [r["task_id"] for r in rows] == [f"Toy/{i:02d}" for i in range(5)]
     assert {(r["loops"], r["engine"], r["bus"], r["card"], r["guest_index"]) for r in rows} == {(3, CFG["engine"], "bus-a", 0, 1)}
     assert [r["card_mib"] for r in rows] == [9001, 9002, 9003, 9004, 9005] and meta["card_mib_peak"] == 9005
+    assert [(r["card_temp_c"], r["card_clock_mhz"], r["card_watts"], r["card_thermal_slow_us"]) for r in rows] == \
+        [(80.0 + i, 1635, 249.5, 1_000_000 + 2_500_000 * i) for i in range(1, 6)]
+    seg = meta["segments"][0]
+    assert seg["card_at_ready"]["thermal_slow_us"] == 1_000_000 and seg["card_at_end"]["thermal_slow_us"] == 13_500_000
+    assert seg["thermal_slow_seconds"] == 12.5 and meta["thermal_slow_seconds"] == 12.5
     assert seen == [meta["cards"][0]["server"]] and meta["loops"]["loops"] == 3 and meta["hard_stops"] == 0
     assert [(r["segment"], r["host_rss_mib"]) for r in rows] == [(0, 700 + i) for i in range(1, 6)]
     assert meta["segments"][0]["host_at_ready"]["server"] == {"rss_mib": 700} and "open" not in meta["segments"][0]
@@ -402,6 +408,7 @@ def test_summary_counts_cut_replies_and_compares_a_repeat(tmp_path):
     a, b, c = s["passes"]
     assert (a["replies"], a["complete"], a["loops"], a["cut_at_budget"], a["median_tokens_a_reply"]) == (4, True, [2], 0, 20)
     assert a["decode_tok_s"] == 200.0 and a["card_mib_peak"] == 9004 and "repeats" not in a
+    assert a["card_temp_c"] == [81.0, 84.0] and a["card_clock_mhz"] == [1635, 1635] and a["thermal_slow_seconds"] == [10.0]
     assert b["repeats"] == {"tasks": 2, "same_bytes": 2, "differing": []}
     assert (c["replies"], c["complete"], c["repeats"]["tasks"]) == (1, False, 1)
 
@@ -500,7 +507,7 @@ def test_a_hard_stop_between_the_two_last_files_finishes_the_pass(tmp_path):
     p = tmp_path / "pass-1"
     record = json.loads((p / "pass.json").read_text())
     partial = {k: v for k, v in record.items() if k not in ("loops", "code", "started_at", "ended_at", "seconds", "cards",
-                                                             "card_mib_peak", "replies_sha256", "hard_stops")}
+                                                             "card_mib_peak", "replies_sha256", "hard_stops", "thermal_slow_seconds")}
     (p / "pass.partial.json").write_text(json.dumps(partial))
     (p / "pass.json").rename(p / "pass.json.aside")  # as if the power went after replies.jsonl, before pass.json
 
@@ -570,14 +577,28 @@ def test_the_cards_power_cap_is_read_by_bus(monkeypatch):
         dory.card_power("00000000:09:00.0")
 
 
-def test_the_cards_memory_is_read_by_bus(tmp_path, monkeypatch):
-    monkeypatch.setattr(gs, "smi", lambda args: ["00000000:01:00.0, 9321", "00000000:02:00.0, 11"])
+def test_the_cards_state_is_read_by_bus(tmp_path, monkeypatch):
+    monkeypatch.setattr(gs, "smi", lambda args: ["00000000:01:00.0, 9321, 87.47, 1635, 249.52, 67, 1578441123, 0",
+                                                 "00000000:02:00.0, 11, [N/A], 210, 23.40, [N/A], 2165250729, 0"])
     cfg = cb.server_config(dory.with_loops(CFG, 1))
     at = lambda bus, cpu=False: dory.Server(cfg, tmp_path / "bin", tmp_path / "m.gguf", bus, tmp_path / "l", COUNTS, cpu)  # noqa: E731
-    assert at("0000:01:00.0").card_mib() == 9321 and at("00000000:02:00.0").card_mib() == 11
-    assert at("cpu", cpu=True).card_mib() is None and at("cpu", cpu=True).host_memory() is None
+    assert at("0000:01:00.0").card_state() == {"mib": 9321, "temp_c": 87.47, "clock_mhz": 1635, "watts": 249.52,
+                                               "fan_pct": 67, "thermal_slow_us": 1578441123, "hw_thermal_slow_us": 0}
+    other = at("00000000:02:00.0").card_state()
+    assert (other["mib"], other["temp_c"], other["fan_pct"], other["thermal_slow_us"]) == (11, None, None, 2165250729)
+    assert at("cpu", cpu=True).card_state() == {} and at("cpu", cpu=True).host_memory() is None
     with pytest.raises(cb.BenchError, match="no single card"):
-        at("00000000:03:00.0").card_mib()
+        at("00000000:03:00.0").card_state()
+    assert dory.slowed({"thermal_slow_us": 1_000_000}, 3_500_000) == 2.5
+    assert dory.slowed({}, 3_500_000) is None and dory.slowed(None, None) is None and dory.slowed({"thermal_slow_us": 5}, None) is None
+
+
+def test_a_hard_stopped_segment_counts_its_slowdown_to_its_last_reply(tmp_path):
+    p = killed_mid_problem(tmp_path)
+    meta = run_generate(tmp_path, n=6)
+    a, b = meta["segments"]
+    assert a["thermal_slow_seconds"] == 5.0 and b["thermal_slow_seconds"] == 10.0 and meta["thermal_slow_seconds"] == 15.0
+    assert json.loads((p / "pass.json").read_text())["thermal_slow_seconds"] == 15.0
 
 
 def test_the_power_cap_is_in_the_pass_and_each_segment(tmp_path):

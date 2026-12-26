@@ -247,14 +247,28 @@ class Server(gs.Server):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}", timeout=60) as r:
             return json.loads(r.read())
 
-    def card_mib(self) -> int | None:
-        """The card's memory in use, MiB, as nvidia-smi gives it. The card is found by its bus."""
+    def card_state(self) -> dict:
+        """DORY-HEAT: the card as nvidia-smi gives it now, found by its bus: memory in use, temperature,
+        clock, power draw, fan, and the driver's counters of the time it has slowed the card for heat.
+        The cards run above their target temperature at the power cap, so the driver slows them; the
+        counter says for how long. Read after each reply; it changes nothing."""
         if self.cpu:
-            return None
-        rows = [ln.split(", ") for ln in gs.smi(["--query-gpu=pci.bus_id,memory.used"])]
+            return {}
+        fields = ("pci.bus_id", "memory.used", "temperature.gpu", "clocks.current.graphics", "power.draw", "fan.speed",
+                  "clocks_event_reasons_counters.sw_thermal_slowdown",
+                  "clocks_event_reasons_counters.hw_thermal_slowdown")
+        rows = [ln.split(", ") for ln in gs.smi(["--query-gpu=" + ",".join(fields)])]
         match = [r for r in rows if gs.norm_bus(r[0]) == gs.norm_bus(self.bus)]
-        require(len(match) == 1, f"DORY-SERVER: no single card at bus {self.bus}")
-        return int(match[0][1])
+        require(len(match) == 1 and len(match[0]) == len(fields), f"DORY-SERVER: no single card at bus {self.bus}")
+
+        def number(x, kind=float):
+            try:
+                return kind(float(x))
+            except ValueError:
+                return None  # nvidia-smi writes [N/A] for what a card does not report
+        m = match[0]
+        return {"mib": number(m[1], int), "temp_c": number(m[2]), "clock_mhz": number(m[3], int), "watts": number(m[4]),
+                "fan_pct": number(m[5], int), "thermal_slow_us": number(m[6], int), "hw_thermal_slow_us": number(m[7], int)}
 
     def host_memory(self) -> dict | None:
         """DORY-MEMORY: the host memory this server holds, MiB, from /proc: now, and its peak."""
@@ -412,6 +426,12 @@ def sample(tasks: list[dict], n: int) -> list[dict]:
     return [tasks[i * len(tasks) // n] for i in range(n)]
 
 
+def slowed(at_ready: dict | None, end_us: int | None) -> float | None:
+    """Seconds of the driver's thermal slowdown between a segment's start and a later reading."""
+    start = (at_ready or {}).get("thermal_slow_us")
+    return None if start is None or end_us is None else round((end_us - start) / 1e6, 1)
+
+
 FIXED = ("bench", "snapshot", "engine", "build_caveat", "base", "server", "decode", "thinking", "prompt", "subset",
          "loops_asked", "s121", "cpu_check")
 
@@ -448,7 +468,9 @@ def generate(cfg: dict, bench: str, out: Path, make_server, bus: str, base_facts
             mine = [r for r in done if r.get("segment") == i]
             s.pop("open")
             s.update({"ended_at": None, "stopped": "hard stop", "to_task": s["from_task"] + len(mine),
-                      "seconds": mine[-1]["segment_seconds"] if mine else 0.0, "seconds_are": "to its last reply"})
+                      "seconds": mine[-1]["segment_seconds"] if mine else 0.0, "seconds_are": "to its last reply",
+                      "thermal_slow_seconds": slowed(s.get("card_at_ready"), mine[-1].get("card_thermal_slow_us"))
+                      if mine else None})
     n_seg = len(meta["segments"])
     seg = {"started_at": cb.now(), "from_task": len(done), "bus": bus, "identity": identity, "code": code_identity(),
            "open": True}
@@ -471,7 +493,8 @@ def generate(cfg: dict, bench: str, out: Path, make_server, bus: str, base_facts
                 loops = (facts.get("loops") or {}).get("loops")
                 require(loops == cfg["loops"]["asked"], f"DORY-LOOPS: the server gives {loops} loops")
                 memory = getattr(srv, "host_memory", lambda: None)
-                seg.update({"server": facts, "card_mib_peak": None, "power": power,
+                card = getattr(srv, "card_state", dict)
+                seg.update({"server": facts, "card_mib_peak": None, "power": power, "card_at_ready": card(),
                             "host_at_ready": {"server": memory(), "machine": host_meminfo()}})
                 write_whole(part, json.dumps(meta, indent=1))
                 if on_start:
@@ -481,18 +504,23 @@ def generate(cfg: dict, bench: str, out: Path, make_server, bus: str, base_facts
                     if stopped:
                         break
                     res = cb.call(srv, cfg, cb.user_message(cfg, spec, t))
-                    mib = srv.card_mib() if hasattr(srv, "card_mib") else None
+                    state = card()
+                    mib = state.get("mib")
                     if mib is not None and (seg["card_mib_peak"] is None or mib > seg["card_mib_peak"]):
                         seg["card_mib_peak"] = mib
                     row = {"task_id": t["task_id"], "card": 0, "bus": bus,
                            "guest_index": (identity or {}).get("guest_index"), "engine": cfg["engine"],
                            "loops": loops, "segment": n_seg, "segment_seconds": round(time.time() - t0, 3),
-                           "card_mib": mib, "host_rss_mib": (memory() or {}).get("rss_mib"), **res}
+                           "card_mib": mib, "card_temp_c": state.get("temp_c"), "card_clock_mhz": state.get("clock_mhz"),
+                           "card_watts": state.get("watts"), "card_thermal_slow_us": state.get("thermal_slow_us"),
+                           "host_rss_mib": (memory() or {}).get("rss_mib"), **res}
                     f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
                     f.flush()
                     os.fsync(f.fileno())  # on the disk before the next problem starts
                     done.append(row)
                 seg["host_at_end"] = {"server": memory(), "machine": host_meminfo()}
+                seg["card_at_end"] = card()
+                seg["thermal_slow_seconds"] = slowed(seg["card_at_ready"], seg["card_at_end"].get("thermal_slow_us"))
     except BaseException as e:  # the replies written so far stay, and the segment says how it ended
         close(stopped=None, error=f"{type(e).__name__}: {e}")
         raise
@@ -516,6 +544,9 @@ def generate(cfg: dict, bench: str, out: Path, make_server, bus: str, base_facts
         "loops": last["server"]["loops"], "code": last["code"], "started_at": meta["segments"][0]["started_at"],
         "ended_at": seg["ended_at"], "seconds": round(sum(s["seconds"] for s in ran), 1),
         "hard_stops": sum(s.get("stopped") == "hard stop" for s in meta["segments"]),
+        # DORY-HEAT: of "seconds", how long the driver slowed the card for heat (None where a segment has no reading)
+        "thermal_slow_seconds": (round(sum(s["thermal_slow_seconds"] for s in ran), 1)
+                                 if all(s.get("thermal_slow_seconds") is not None for s in ran) else None),
         "cards": [{"card": 0, "bus": last["bus"], "tasks": len(tasks), "server": last["server"],
                    "identity": last["identity"], "power": last.get("power")}],
         "card_mib_peak": max((s["card_mib_peak"] for s in ran if s.get("card_mib_peak") is not None), default=None),
@@ -569,6 +600,11 @@ def summary(out: Path) -> dict:
                "segments": len(meta.get("segments", [])),
                "hard_stops": sum(s.get("stopped") == "hard stop" or bool(s.get("open")) for s in meta.get("segments", [])),
                "card_mib_peak": max(mib, default=None),
+               "card_temp_c": [f(x) if x else None for f in (min, max)
+                               for x in [[r["card_temp_c"] for r in rows if r.get("card_temp_c") is not None]]],
+               "card_clock_mhz": [f(x) if x else None for f in (min, max)
+                                  for x in [[r["card_clock_mhz"] for r in rows if r.get("card_clock_mhz") is not None]]],
+               "thermal_slow_seconds": [s.get("thermal_slow_seconds") for s in meta.get("segments", []) if s.get("server")],
                "host_rss_mib_peak": max((r["host_rss_mib"] for r in rows if r.get("host_rss_mib") is not None), default=None),
                "host_at_ready": [s.get("host_at_ready") for s in meta.get("segments", []) if s.get("server")][:1],
                "power_limit_w": sorted({(s.get("power") or {}).get("limit_w") for s in meta.get("segments", [])
