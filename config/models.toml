@@ -21,3 +21,11 @@ local_dir = "nvidia--NVIDIA-Nemotron-3-Nano-30B-A3B-BF16"
 repo_id = "ibm-granite/granite-4.2-30b"
 revision = "9e668ce1c538387ef24d3644e9b0606647762636"
 local_dir = "ibm-granite--granite-4.2-30b"
+
+# DORY-MODEL (Todd, 2026-12-25): NVIDIA's looped 4B model, the publisher's own BF16 GGUF, for a
+# second coding baseline beside Granite's (config/codebench-dory.toml). One file of the repository.
+[models."dory-2.0-4b-gguf"]
+repo_id = "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF"
+revision = "a08b6fd522cfca5b2a5d63cb075073da944125c9"
+local_dir = "nvidia--NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF"
+allow_patterns = ["NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16.gguf"]

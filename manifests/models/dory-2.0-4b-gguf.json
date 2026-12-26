@@ -1,0 +1,24 @@
+{
+  "kind": "model",
+  "name": "dory-2.0-4b-gguf",
+  "files": [
+    {
+      "path": "NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16.gguf",
+      "size": 8243634912,
+      "sha256": "9cbc59e3100d768affe4372fb0cc5cbc2ed28c3e19529171aadd254f344ccd17",
+      "upstream": "hf-lfs-sha256"
+    }
+  ],
+  "source": {
+    "repo_id": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF",
+    "revision": "a08b6fd522cfca5b2a5d63cb075073da944125c9",
+    "allow_patterns": [
+      "NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16.gguf"
+    ]
+  },
+  "local_dir_name": "nvidia--NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF",
+  "schema": "weaver-train/tree-manifest/v1",
+  "created_at": "2026-12-26T00:04:46+00:00",
+  "tree_hash": "71ca1ac47c1287ffd6e1499d68d830fdbe8cccc7afa0687020ebe1d1af24ecb0",
+  "total_bytes": 8243634912
+}
