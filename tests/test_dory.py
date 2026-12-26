@@ -4,9 +4,13 @@ No model and no card: the server is a stub."""
 from __future__ import annotations
 
 import json
+import os
+import signal
 import struct
+import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -239,8 +243,11 @@ class Stub:
     def reply_parse_fault(self, *a):
         raise AssertionError("not expected")
 
-    def card_mib(self, index):
+    def card_mib(self):
         return 9000 + self.calls
+
+    def host_memory(self):
+        return {"rss_mib": 700 + self.calls}
 
 
 def run_generate(tmp, loops=2, n=5, **kw):
@@ -252,12 +259,14 @@ def run_generate(tmp, loops=2, n=5, **kw):
 
 def test_every_reply_line_carries_the_loop_count_and_the_engine(tmp_path):
     seen = []
-    meta = run_generate(tmp_path, loops=3, on_start=seen.append)
+    meta = run_generate(tmp_path, loops=3, on_start=lambda facts, seg: seen.append(facts))
     rows = cb.read_jsonl(tmp_path / "pass-1" / "replies.jsonl")
     assert [r["task_id"] for r in rows] == [f"Toy/{i:02d}" for i in range(5)]
     assert {(r["loops"], r["engine"], r["bus"], r["card"], r["guest_index"]) for r in rows} == {(3, CFG["engine"], "bus-a", 0, 1)}
     assert [r["card_mib"] for r in rows] == [9001, 9002, 9003, 9004, 9005] and meta["card_mib_peak"] == 9005
-    assert seen == [meta["cards"][0]["server"]] and meta["loops"]["loops"] == 3
+    assert seen == [meta["cards"][0]["server"]] and meta["loops"]["loops"] == 3 and meta["hard_stops"] == 0
+    assert [(r["segment"], r["host_rss_mib"]) for r in rows] == [(0, 700 + i) for i in range(1, 6)]
+    assert meta["segments"][0]["host_at_ready"]["server"] == {"rss_mib": 700} and "open" not in meta["segments"][0]
     on_disk = json.loads((tmp_path / "pass-1" / "pass.json").read_text())
     assert on_disk["replies_sha256"] == cb.sha256_file(tmp_path / "pass-1" / "replies.jsonl")
     assert on_disk["engine"] == CFG["engine"] and on_disk["loops_asked"] == 3 and on_disk["thinking"]["on"] is False
@@ -395,3 +404,183 @@ def test_summary_counts_cut_replies_and_compares_a_repeat(tmp_path):
     assert a["decode_tok_s"] == 200.0 and a["card_mib_peak"] == 9004 and "repeats" not in a
     assert b["repeats"] == {"tasks": 2, "same_bytes": 2, "differing": []}
     assert (c["replies"], c["complete"], c["repeats"]["tasks"]) == (1, False, 1)
+
+
+# ------------------------------------------------------------------ DORY-POWER: a hard stop
+CHILD = """
+import sys, time
+from pathlib import Path
+sys.path[:0] = {paths!r}
+import test_dory as T
+tmp = Path(sys.argv[1])
+
+
+class Hang(T.Stub):
+    def post(self, path, body):
+        if path == "/completion" and self.calls == 2:
+            (tmp / "in-problem-3").write_text("")  # the third problem is being answered
+            time.sleep(600)
+        return super().post(path, body)
+
+
+T.run_generate(tmp, n=6, make=lambda bus, log: Hang(tmp, 2))
+"""
+
+
+def killed_mid_problem(tmp_path: Path) -> Path:
+    """A generating process with a stub server, killed with SIGKILL while its third problem is answered."""
+    script = tmp_path / "child.py"
+    script.write_text(CHILD.format(paths=[str(REPO / "scripts" / "codebench"), str(REPO / "scripts" / "grader"),
+                                          str(REPO / "tests")]))
+    child = subprocess.Popen([sys.executable, str(script), str(tmp_path)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    deadline = time.time() + 120
+    while not (tmp_path / "in-problem-3").exists():
+        assert child.poll() is None, child.stderr.read().decode()[-2000:]
+        assert time.time() < deadline, "the child never reached its third problem"
+        time.sleep(0.05)
+    os.kill(child.pid, signal.SIGKILL)
+    assert child.wait(60) == -signal.SIGKILL
+    return tmp_path / "pass-1"
+
+
+def test_a_pass_killed_mid_problem_resumes_with_no_reply_lost_or_doubled(tmp_path):
+    p = killed_mid_problem(tmp_path)
+    kept = (p / "replies.card0.jsonl").read_bytes()
+    assert [json.loads(ln)["task_id"] for ln in kept.splitlines()] == ["Toy/00", "Toy/01"] and kept.endswith(b"\n")
+    seg = json.loads((p / "pass.partial.json").read_text())["segments"]
+    assert len(seg) == 1 and seg[0]["open"] is True and seg[0]["server"]["loops"]["loops"] == 2 and "ended_at" not in seg[0]
+    assert not (p / "pass.json").exists() and not (p / "replies.jsonl").exists()
+    made = []
+    meta = run_generate(tmp_path, n=6, make=lambda bus, log: made.append(Stub(tmp_path, 2)) or made[-1])
+    rows = cb.read_jsonl(p / "replies.jsonl")
+    assert [r["task_id"] for r in rows] == [f"Toy/{i:02d}" for i in range(6)]  # each once
+    assert [r["segment"] for r in rows] == [0, 0, 1, 1, 1, 1] and made[0].calls == 4
+    assert (p / "replies.card0.jsonl").read_bytes().startswith(kept)  # the two replies before the stop are those bytes
+    a, b = meta["segments"]
+    assert (a["stopped"], a["from_task"], a["to_task"], a["ended_at"]) == ("hard stop", 0, 2, None) and "open" not in a
+    assert a["seconds"] == rows[1]["segment_seconds"] and a["seconds_are"] == "to its last reply"
+    assert (b["stopped"], b["from_task"], b["to_task"]) == (None, 2, 6) and b["server"]["loops"]["loops"] == 2
+    assert meta["hard_stops"] == 1 and meta["seconds"] == round(a["seconds"] + b["seconds"], 1)
+    assert json.loads((p / "pass.json").read_text())["hard_stops"] == 1 and not (p / "pass.partial.json").exists()
+
+
+def test_a_write_the_power_cut_is_kept_aside_and_its_problem_asked_again(tmp_path):
+    p = killed_mid_problem(tmp_path)
+    kept = (p / "replies.card0.jsonl").read_bytes()
+    torn = b'{"answer": "def add(a, b):", "task_id": "Toy/02", "con'
+    with open(p / "replies.card0.jsonl", "ab") as f:
+        f.write(torn)
+    meta = run_generate(tmp_path, n=6)
+    assert (p / "replies.card0.jsonl.torn-1").read_bytes() == torn
+    assert (p / "replies.card0.jsonl").read_bytes().startswith(kept + b'{"answer"') and torn not in (p / "replies.card0.jsonl").read_bytes()
+    rows = cb.read_jsonl(p / "replies.jsonl")
+    assert [r["task_id"] for r in rows] == [f"Toy/{i:02d}" for i in range(6)] and [r["segment"] for r in rows] == [0, 0, 1, 1, 1, 1]
+    assert meta["segments"][0]["to_task"] == 2
+
+
+def test_a_hard_stop_before_the_first_reply_or_twice_running(tmp_path):
+    cfg = dory.with_loops(CFG, 2)
+    p = tmp_path / "pass-1"
+    p.mkdir()
+    fixed_run = run_generate(tmp_path / "other", n=3)  # a finished pass, for the fixed members of the record
+    part = {k: fixed_run[k] for k in dory.FIXED} | {"step": "generate", "buses": ["bus-a"], "card_shift": 0, "segments": [
+        {"started_at": "t0", "from_task": 0, "bus": "bus-a", "identity": None, "code": {}, "open": True},
+        {"started_at": "t1", "from_task": 0, "bus": "bus-a", "identity": None, "code": {}, "open": True,
+         "server": {"loops": {"loops": 2}}}]}
+    (p / "pass.partial.json").write_text(json.dumps(part))
+    meta = dory.generate(cfg, "humanevalplus", p, lambda bus, log: Stub(tmp_path, 2), "bus-a", {"gguf_sha256": "x"},
+                         tasks(3), {"snapshot": "s"}, {"guest_index": 1, "uuid": "GPU-x"})
+    assert [(s["stopped"], s["from_task"], s["to_task"], s["seconds"]) for s in meta["segments"][:2]] == \
+        [("hard stop", 0, 0, 0.0), ("hard stop", 0, 0, 0.0)]
+    assert meta["hard_stops"] == 2 and [r["segment"] for r in cb.read_jsonl(p / "replies.jsonl")] == [2, 2, 2]
+
+
+def test_a_hard_stop_between_the_two_last_files_finishes_the_pass(tmp_path):
+    done = run_generate(tmp_path, n=3)
+    p = tmp_path / "pass-1"
+    record = json.loads((p / "pass.json").read_text())
+    partial = {k: v for k, v in record.items() if k not in ("loops", "code", "started_at", "ended_at", "seconds", "cards",
+                                                             "card_mib_peak", "replies_sha256", "hard_stops")}
+    (p / "pass.partial.json").write_text(json.dumps(partial))
+    (p / "pass.json").rename(p / "pass.json.aside")  # as if the power went after replies.jsonl, before pass.json
+
+    def make(bus, log):
+        raise AssertionError("every problem has its reply; no server")
+
+    again = run_generate(tmp_path, n=3, make=make)
+    assert again["replies_sha256"] == done["replies_sha256"] and len(again["segments"]) == 2
+    (p / "pass.json").rename(p / "pass.json.aside2")
+    (p / "pass.partial.json").write_text(json.dumps(partial))
+    (p / "replies.jsonl").write_text((p / "replies.jsonl").read_text().replace("Toy/00", "Toy/0x"))
+    with pytest.raises(cb.BenchError, match="replies.jsonl is not the replies on disk"):
+        run_generate(tmp_path, n=3, make=make)
+
+
+def test_a_whole_line_that_is_no_reply_stops_the_run(tmp_path):
+    p = killed_mid_problem(tmp_path)
+    with open(p / "replies.card0.jsonl", "ab") as f:
+        f.write(b"\x00\x00\x00\n")
+    with pytest.raises(cb.BenchError, match="line 3 of replies.card0.jsonl is whole but is no reply"):
+        run_generate(tmp_path, n=6)
+    assert not list(p.glob("*.torn-*"))
+    orphan = tmp_path / "orphan" / "pass-1"
+    orphan.mkdir(parents=True)
+    (orphan / "replies.card0.jsonl").write_bytes((p / "replies.card0.jsonl").read_bytes())
+    with pytest.raises(cb.BenchError, match="holds replies and no record of their pass"):
+        run_generate(tmp_path / "orphan", n=6)
+
+
+def test_run_json_is_written_whole_and_only_on_a_change(tmp_path):
+    run = dory.update_run(tmp_path, bench="b", loops={"asked": 2})
+    stamp = (tmp_path / "RUN.json").stat().st_mtime_ns
+    assert dory.update_run(tmp_path, loops={"asked": 2}) == run and (tmp_path / "RUN.json").stat().st_mtime_ns == stamp
+    assert dory.update_run(tmp_path, loops={"asked": 2, "loops": 2})["loops"]["loops"] == 2
+    assert json.loads((tmp_path / "RUN.json").read_text()) == {"bench": "b", "loops": {"asked": 2, "loops": 2}}
+    assert not list(tmp_path.glob("*.tmp"))
+    dory.on_server_start(tmp_path, 1, {"loops": {"asked": 2, "loops": 2, "n_layer": 76}},
+                         {"started_at": "t", "bus": "bus-a", "power": {"limit_w": 250.0}, "host_at_ready": {"server": {"rss_mib": 9}}})
+    got = json.loads((tmp_path / "RUN.json").read_text())
+    assert got["loops"]["n_layer"] == 76 and got["server_starts"] == [
+        {"pass": 1, "at": "t", "bus": "bus-a", "loops": 2, "power": {"limit_w": 250.0}, "host_at_ready": {"server": {"rss_mib": 9}}}]
+
+
+# ------------------------------------------------------------------ DORY-MEMORY and DORY-POWER-CAP
+def test_host_memory_is_read_from_proc(tmp_path):
+    (tmp_path / "41").mkdir()
+    (tmp_path / "41" / "status").write_text("Name:\tllama-server\nVmHWM:\t 9437184 kB\nVmRSS:\t 8388608 kB\n"
+                                              "RssAnon:\t 1048576 kB\nRssFile:\t 7340032 kB\nRssShmem:\t       0 kB\nThreads:\t17\n")
+    assert dory.proc_memory(41, tmp_path) == {"rss_peak_mib": 9216, "rss_mib": 8192, "anon_mib": 1024, "file_mib": 7168, "shmem_mib": 0}
+    assert dory.proc_memory(42, tmp_path) is None
+    assert dory.proc_memory(os.getpid())["rss_mib"] > 0
+    info = tmp_path / "meminfo"
+    info.write_text("MemTotal:       65536000 kB\nMemFree:         1000000 kB\nMemAvailable:   32768000 kB\n")
+    assert dory.host_meminfo(info) == {"total_mib": 64000, "available_mib": 32000}
+    assert dory.host_meminfo()["total_mib"] > 0
+
+
+def test_the_cards_power_cap_is_read_by_bus(monkeypatch):
+    monkeypatch.setattr(gs, "smi", lambda args: ["00000000:01:00.0, 250.00, 300.00, 100.00, 300.00",
+                                                 "00000000:02:00.0, 300.00, 300.00, 100.00, 300.00",
+                                                 "00000000:05:00.0, [N/A], [N/A], [N/A], [N/A]"])
+    got = dory.card_power("0000:01:00.0")
+    assert {k: got[k] for k in ("bus", "limit_w", "default_limit_w", "min_limit_w", "max_limit_w")} == \
+        {"bus": "0000:01:00.0", "limit_w": 250.0, "default_limit_w": 300.0, "min_limit_w": 100.0, "max_limit_w": 300.0}
+    assert dory.card_power("00000000:02:00.0")["limit_w"] == 300.0 and dory.card_power("00000000:05:00.0")["limit_w"] is None
+    with pytest.raises(cb.BenchError, match="DORY-POWER-CAP"):
+        dory.card_power("00000000:09:00.0")
+
+
+def test_the_cards_memory_is_read_by_bus(tmp_path, monkeypatch):
+    monkeypatch.setattr(gs, "smi", lambda args: ["00000000:01:00.0, 9321", "00000000:02:00.0, 11"])
+    cfg = cb.server_config(dory.with_loops(CFG, 1))
+    at = lambda bus, cpu=False: dory.Server(cfg, tmp_path / "bin", tmp_path / "m.gguf", bus, tmp_path / "l", COUNTS, cpu)  # noqa: E731
+    assert at("0000:01:00.0").card_mib() == 9321 and at("00000000:02:00.0").card_mib() == 11
+    assert at("cpu", cpu=True).card_mib() is None and at("cpu", cpu=True).host_memory() is None
+    with pytest.raises(cb.BenchError, match="no single card"):
+        at("00000000:03:00.0").card_mib()
+
+
+def test_the_power_cap_is_in_the_pass_and_each_segment(tmp_path):
+    cap = {"bus": "bus-a", "limit_w": 250.0}
+    meta = run_generate(tmp_path, n=2, power=cap)
+    assert meta["segments"][0]["power"] == cap and meta["cards"][0]["power"] == cap

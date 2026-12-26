@@ -19,6 +19,10 @@ generate  One llama-server on the card at BUS, with K loops, and every scored pr
           check this run adopts (the canonical solutions do not depend on the model).
           It stops at a problem's end on SIGTERM, when the file DORY-STOP is in the run store, or
           at --stop-at, and the same command then resumes it (exit code 3: stopped, resumable).
+          DORY-POWER: the power can fail. Each reply is written, flushed and synced to the disk
+          before the next problem starts, and the same command resumes a pass after a hard stop
+          with no reply lost or asked twice. Every server start is a segment of the pass, recorded
+          with its own read-back, and every reply line names its segment.
           --sample N takes N problems spread evenly over the scored list (a trial; never scored).
 report    codebench's report, under this engine's label; --record writes the committed record.
 summary   Each pass of each run without its scores: replies, cut replies, tokens, tokens a second,
@@ -29,6 +33,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import platform
 import re
 import signal
 import statistics
@@ -241,11 +247,67 @@ class Server(gs.Server):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}", timeout=60) as r:
             return json.loads(r.read())
 
-    def card_mib(self, index) -> int | None:
-        """The card's memory in use, MiB, as nvidia-smi gives it."""
+    def card_mib(self) -> int | None:
+        """The card's memory in use, MiB, as nvidia-smi gives it. The card is found by its bus."""
         if self.cpu:
             return None
-        return int(gs.smi(["--query-gpu=memory.used", "-i", str(index)])[0])
+        rows = [ln.split(", ") for ln in gs.smi(["--query-gpu=pci.bus_id,memory.used"])]
+        match = [r for r in rows if gs.norm_bus(r[0]) == gs.norm_bus(self.bus)]
+        require(len(match) == 1, f"DORY-SERVER: no single card at bus {self.bus}")
+        return int(match[0][1])
+
+    def host_memory(self) -> dict | None:
+        """DORY-MEMORY: the host memory this server holds, MiB, from /proc: now, and its peak."""
+        if self.proc is None:
+            return None
+        return proc_memory(self.proc.pid)
+
+
+PROC_KEYS = {"VmRSS": "rss_mib", "VmHWM": "rss_peak_mib", "RssAnon": "anon_mib", "RssFile": "file_mib",
+             "RssShmem": "shmem_mib", "VmLck": "locked_mib", "VmPin": "pinned_mib"}
+
+
+def proc_memory(pid: int, root: Path = Path("/proc")) -> dict | None:
+    try:
+        text = (root / str(pid) / "status").read_text()
+    except OSError:
+        return None
+    out = {}
+    for line in text.splitlines():
+        key, _, rest = line.partition(":")
+        if key in PROC_KEYS and rest.split()[-1:] == ["kB"]:
+            out[PROC_KEYS[key]] = round(int(rest.split()[0]) / 1024)
+    return out
+
+
+def host_meminfo(path: Path = Path("/proc/meminfo")) -> dict:
+    """The machine's memory, MiB: the total and what is available."""
+    want = {"MemTotal": "total_mib", "MemAvailable": "available_mib"}
+    out = {}
+    for line in path.read_text().splitlines():
+        key, _, rest = line.partition(":")
+        if key in want:
+            out[want[key]] = round(int(rest.split()[0]) / 1024)
+    return out
+
+
+def card_power(bus: str) -> dict:
+    """DORY-POWER-CAP: the card's power limit as nvidia-smi gives it now, watts. The cap is set at
+    boot, outside this program; it is read and recorded, since it sets the speed."""
+    want = gs.norm_bus(bus)
+    rows = [ln.split(", ") for ln in gs.smi(["--query-gpu=pci.bus_id,power.limit,power.default_limit,"
+                                             "power.min_limit,power.max_limit"])]
+    match = [r for r in rows if gs.norm_bus(r[0]) == want]
+    require(len(match) == 1 and len(match[0]) == 5, f"DORY-POWER-CAP: no single card at bus {bus}")
+
+    def watts(x):
+        try:
+            return float(x)
+        except ValueError:
+            return None  # nvidia-smi writes [N/A] for a card that does not report it
+    limit, default, least, most = (watts(x) for x in match[0][1:])
+    return {"bus": bus, "limit_w": limit, "default_limit_w": default, "min_limit_w": least, "max_limit_w": most,
+            "read_at": cb.now()}
 
 
 def server_factory(cfg: dict, base: Path, counts: dict, cpu: bool = False):
@@ -256,6 +318,75 @@ def server_factory(cfg: dict, base: Path, counts: dict, cpu: bool = False):
     got = cb.sha256_file(binary)
     require(got == s["binary_sha256"], f"DORY-SERVER: the llama-server binary hashes to {got}")
     return lambda bus, log: Server(scfg, binary, base, bus, log, counts, cpu)
+
+
+# ------------------------------------------------------------------ DORY-POWER: what is on the disk
+def sync_dir(folder: Path) -> None:
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_whole(path: Path, text: str) -> None:
+    """The whole file or the file as it was: a name beside it, synced, renamed over it, the folder synced."""
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    sync_dir(path.parent)
+
+
+def update_run(out: Path, **fields) -> dict:
+    """codebench.update_run, written whole, and only when a field changes."""
+    path = out / "RUN.json"
+    run = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    new = {**run, **json.loads(json.dumps(fields))}
+    if new != run or not path.exists():
+        write_whole(path, json.dumps(new, indent=1, sort_keys=True))
+    return new
+
+
+def start_run(out: Path, bench: str, snap: dict, python: str) -> dict:
+    """codebench.start_run, with the new RUN.json written whole."""
+    if (out / "RUN.json").exists():
+        return cb.start_run(out, bench, snap, python)  # reads and checks; writes nothing
+    out.mkdir(parents=True, exist_ok=True)
+    return update_run(out, bench=bench, snapshot=snap, created_at=cb.now(), host=platform.node(),
+                      programs=cb.program_python(python))
+
+
+def replies_on_disk(path: Path) -> list[dict]:
+    """The whole lines of a card's replies file. A last line with no newline is a write the power
+    cut: its bytes are kept in a file beside it (….torn-N), the file is cut back to its last whole
+    line, and that problem is asked again. A whole line that is not JSON stops the run."""
+    if not path.exists():
+        return []
+    data = path.read_bytes()
+    keep = data.rfind(b"\n") + 1
+    if keep < len(data):
+        n = len(list(path.parent.glob(path.name + ".torn-*"))) + 1
+        with open(path.with_name(f"{path.name}.torn-{n}"), "xb") as f:
+            f.write(data[keep:])
+            f.flush()
+            os.fsync(f.fileno())
+        with open(path, "r+b") as f:
+            f.truncate(keep)
+            f.flush()
+            os.fsync(f.fileno())
+        sync_dir(path.parent)
+    rows = []
+    for i, line in enumerate(data[:keep].splitlines()):
+        try:
+            row = json.loads(line)
+            require(isinstance(row, dict) and "task_id" in row, "no task_id")
+        except (ValueError, cb.BenchError) as e:
+            raise cb.BenchError(f"DORY-POWER: line {i + 1} of {path.name} is whole but is no reply ({e})") from e
+        rows.append(row)
+    return rows
 
 
 # ------------------------------------------------------------------ generate
@@ -288,10 +419,11 @@ FIXED = ("bench", "snapshot", "engine", "build_caveat", "base", "server", "decod
 def generate(cfg: dict, bench: str, out: Path, make_server, bus: str, base_facts: dict, tasks: list[dict],
              snap: dict, identity: dict | None = None, subset: dict | None = None, cpu: bool = False,
              stop: threading.Event | None = None, stop_file: Path | None = None, stop_at: datetime | None = None,
-             on_start=None) -> dict:
-    """One card, one loop level, every problem in order. Each reply is on disk before the next
-    problem starts, so a stopped pass resumes at its next problem. Writes replies.jsonl (sorted by
-    task_id) and pass.json when the last problem is done, in the form codebench's score and report read."""
+             on_start=None, power: dict | None = None) -> dict:
+    """One card, one loop level, every problem in order. Each reply is synced to the disk before
+    the next problem starts, so a pass resumes at its next problem after a clean stop, a failed call
+    or a hard stop. Writes replies.jsonl (sorted by task_id) and pass.json when the last problem is
+    done, in the form codebench's score and report read."""
     spec = cb.bench_spec(cfg, bench)
     stop = stop or threading.Event()
     out.mkdir(parents=True, exist_ok=True)
@@ -302,51 +434,65 @@ def generate(cfg: dict, bench: str, out: Path, make_server, bus: str, base_facts
              "prompt": cfg["prompt"], "subset": subset, "loops_asked": cfg["loops"]["asked"], "s121": cfg["s121"],
              "cpu_check": cpu}
     meta = {"step": "generate", **fixed, "buses": [bus], "card_shift": 0, "segments": []}
-    done = []
-    if part.exists() or path.exists():
-        require(part.exists() and path.exists(), f"DORY-RESUME: {out.name} holds half a record")
+    require(part.exists() or not path.exists(), f"DORY-RESUME: {out.name} holds replies and no record of their pass")
+    if part.exists():
         meta = json.loads(part.read_text(encoding="utf-8"))
         differ = [k for k in FIXED if meta.get(k) != json.loads(json.dumps(fixed[k]))]
         require(not differ, f"DORY-RESUME: {out.name} was started with another {differ}")
-        done = cb.read_jsonl(path)  # a torn last line is a failure to report, not a line to drop
+    done = replies_on_disk(path)
     ids = [t["task_id"] for t in tasks]
     require([r["task_id"] for r in done] == ids[:len(done)],
             f"DORY-RESUME: the replies on disk are not the first {len(done)} problems of this pass")
-    seg = {"started_at": cb.now(), "from_task": len(done), "bus": bus, "identity": identity, "code": code_identity()}
+    for i, s in enumerate(meta["segments"]):
+        if s.get("open"):  # DORY-POWER: a segment with no end is a hard stop; its replies are what the disk holds
+            mine = [r for r in done if r.get("segment") == i]
+            s.pop("open")
+            s.update({"ended_at": None, "stopped": "hard stop", "to_task": s["from_task"] + len(mine),
+                      "seconds": mine[-1]["segment_seconds"] if mine else 0.0, "seconds_are": "to its last reply"})
+    n_seg = len(meta["segments"])
+    seg = {"started_at": cb.now(), "from_task": len(done), "bus": bus, "identity": identity, "code": code_identity(),
+           "open": True}
+    meta["segments"].append(seg)
+    write_whole(part, json.dumps(meta, indent=1))  # the segment is on record before its server starts
     t0 = time.time()
 
     def close(**fields) -> None:
-        """The segment's end, on disk with the replies it left, whatever ended it."""
+        """The segment's end, on disk with the replies it left."""
+        seg.pop("open", None)
         seg.update({"ended_at": cb.now(), "seconds": round(time.time() - t0, 1), "to_task": len(done), **fields})
-        meta["segments"].append(seg)
-        path.touch()
-        part.write_text(json.dumps(meta, indent=1), encoding="utf-8")
+        write_whole(part, json.dumps(meta, indent=1))
 
     stopped = stop_reason(stop, stop_file, stop_at)
     try:
         if not stopped and len(done) < len(tasks):
             with make_server(bus, log) as srv, open(path, "a", encoding="utf-8") as f:
+                sync_dir(out)
                 facts = getattr(srv, "start_facts", {})
                 loops = (facts.get("loops") or {}).get("loops")
                 require(loops == cfg["loops"]["asked"], f"DORY-LOOPS: the server gives {loops} loops")
-                seg["server"] = facts
+                memory = getattr(srv, "host_memory", lambda: None)
+                seg.update({"server": facts, "card_mib_peak": None, "power": power,
+                            "host_at_ready": {"server": memory(), "machine": host_meminfo()}})
+                write_whole(part, json.dumps(meta, indent=1))
                 if on_start:
-                    on_start(facts)
-                seg["card_mib_peak"] = None
+                    on_start(facts, seg)
                 for t in tasks[len(done):]:
                     stopped = stop_reason(stop, stop_file, stop_at)
                     if stopped:
                         break
                     res = cb.call(srv, cfg, cb.user_message(cfg, spec, t))
-                    mib = srv.card_mib(facts.get("cuda_index")) if hasattr(srv, "card_mib") else None
+                    mib = srv.card_mib() if hasattr(srv, "card_mib") else None
                     if mib is not None and (seg["card_mib_peak"] is None or mib > seg["card_mib_peak"]):
                         seg["card_mib_peak"] = mib
                     row = {"task_id": t["task_id"], "card": 0, "bus": bus,
                            "guest_index": (identity or {}).get("guest_index"), "engine": cfg["engine"],
-                           "loops": loops, "card_mib": mib, **res}
+                           "loops": loops, "segment": n_seg, "segment_seconds": round(time.time() - t0, 3),
+                           "card_mib": mib, "host_rss_mib": (memory() or {}).get("rss_mib"), **res}
                     f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
                     f.flush()
+                    os.fsync(f.fileno())  # on the disk before the next problem starts
                     done.append(row)
+                seg["host_at_end"] = {"server": memory(), "machine": host_meminfo()}
     except BaseException as e:  # the replies written so far stay, and the segment says how it ended
         close(stopped=None, error=f"{type(e).__name__}: {e}")
         raise
@@ -355,21 +501,28 @@ def generate(cfg: dict, bench: str, out: Path, make_server, bus: str, base_facts
         return {**meta, "stopped": stopped or "stopped", "done": len(done), "tasks": len(tasks)}
     ran = [s for s in meta["segments"] if s.get("server")]
     require(ran, "DORY-RESUME: no segment of this pass ran a server")
-    rows = sorted(cb.read_jsonl(path), key=lambda r: r["task_id"])
-    require([r["task_id"] for r in rows] == sorted(ids), "DORY-CALL: a problem has no reply")
+    rows = sorted(replies_on_disk(path), key=lambda r: r["task_id"])
+    require([r["task_id"] for r in rows] == sorted(ids), "DORY-CALL: a problem has no reply or has two")
     levels = {r["loops"] for r in rows} | {s["server"]["loops"]["loops"] for s in ran}
     require(levels == {cfg["loops"]["asked"]}, f"DORY-LOOPS: the pass holds the loop levels {sorted(levels)}")
-    cb.write_jsonl(out / "replies.jsonl", rows)
+    text = "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in rows)  # as codebench.write_jsonl
+    final = out / "replies.jsonl"
+    if final.exists():  # a hard stop between this file and pass.json
+        require(final.read_text(encoding="utf-8") == text, "DORY-POWER: replies.jsonl is not the replies on disk")
+    else:
+        write_whole(final, text)
     last = ran[-1]
     meta.update({
         "loops": last["server"]["loops"], "code": last["code"], "started_at": meta["segments"][0]["started_at"],
         "ended_at": seg["ended_at"], "seconds": round(sum(s["seconds"] for s in ran), 1),
+        "hard_stops": sum(s.get("stopped") == "hard stop" for s in meta["segments"]),
         "cards": [{"card": 0, "bus": last["bus"], "tasks": len(tasks), "server": last["server"],
-                   "identity": last["identity"]}],
+                   "identity": last["identity"], "power": last.get("power")}],
         "card_mib_peak": max((s["card_mib_peak"] for s in ran if s.get("card_mib_peak") is not None), default=None),
-        "replies_sha256": cb.sha256_file(out / "replies.jsonl")})
-    (out / "pass.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
+        "replies_sha256": cb.sha256_file(final)})
+    write_whole(out / "pass.json", json.dumps(meta, indent=1))
     part.unlink()
+    sync_dir(out)
     return meta
 
 
@@ -383,15 +536,16 @@ def adopt_validation(out: Path, run: dict, source: Path, spec: dict) -> dict:
     require((src.get("validate") or {}).get("ok") and src["validate"]["excluded"] == spec.get("exclude", {}),
             f"DORY-VALIDATE: {source.name} has no passing validation with these exclusions")
     require(src.get("sandbox"), f"DORY-VALIDATE: {source.name} has no sandbox check")
-    return cb.update_run(out, validate=src["validate"], sandbox=src["sandbox"],
+    return update_run(out, validate=src["validate"], sandbox=src["sandbox"],
                          validate_from={"run": source.name, "validate_sha256": src["validate"]["sha256"]})
 
 
 # ------------------------------------------------------------------ summary
 def pass_rows(p: Path) -> tuple[list[dict], bool]:
-    if (p / "replies.jsonl").exists():
+    if (p / "pass.json").exists():
         return cb.read_jsonl(p / "replies.jsonl"), True
-    return (cb.read_jsonl(p / "replies.card0.jsonl") if (p / "replies.card0.jsonl").exists() else []), False
+    data = (p / "replies.card0.jsonl").read_bytes() if (p / "replies.card0.jsonl").exists() else b""
+    return [json.loads(ln) for ln in data[:data.rfind(b"\n") + 1].splitlines()], False  # whole lines; reads only
 
 
 def summary(out: Path) -> dict:
@@ -411,8 +565,14 @@ def summary(out: Path) -> dict:
                "most_tokens_a_reply": max(pred, default=None),
                "decode_tok_s": round(sum(pred) / (pms / 1000), 2) if pms else None,
                "wall_seconds": round(sum(r.get("wall_seconds") or 0 for r in rows), 1),
-               "generate_seconds": round(sum(s["seconds"] for s in meta.get("segments", [])), 1),
-               "segments": len(meta.get("segments", [])), "card_mib_peak": max(mib, default=None)}
+               "generate_seconds": round(sum(s.get("seconds") or 0 for s in meta.get("segments", [])), 1),
+               "segments": len(meta.get("segments", [])),
+               "hard_stops": sum(s.get("stopped") == "hard stop" or bool(s.get("open")) for s in meta.get("segments", [])),
+               "card_mib_peak": max(mib, default=None),
+               "host_rss_mib_peak": max((r["host_rss_mib"] for r in rows if r.get("host_rss_mib") is not None), default=None),
+               "host_at_ready": [s.get("host_at_ready") for s in meta.get("segments", []) if s.get("server")][:1],
+               "power_limit_w": sorted({(s.get("power") or {}).get("limit_w") for s in meta.get("segments", [])
+                                        if s.get("power")}, key=str)}
         mine = {r["task_id"]: (r.get("content"), r.get("tokens")) for r in rows}
         if first:
             common = [t for t in mine if t in first]
@@ -426,6 +586,16 @@ def summary(out: Path) -> dict:
 
 
 # ------------------------------------------------------------------ main
+def on_server_start(out: Path, pass_no: int, facts: dict, seg: dict) -> None:
+    """RUN.json takes the loop count as read back, and every server start of the run: when, on
+    which card, under which power cap, and the host memory the server held once loaded."""
+    run = json.loads((out / "RUN.json").read_text(encoding="utf-8"))
+    starts = [*run.get("server_starts", []),
+              {"pass": pass_no, "at": seg["started_at"], "bus": seg["bus"], "loops": facts["loops"]["loops"],
+               "power": seg.get("power"), "host_at_ready": seg.get("host_at_ready")}]
+    update_run(out, loops=facts["loops"], server_starts=starts)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("step", choices=["generate", "report", "summary"])
@@ -476,7 +646,7 @@ def main(argv=None) -> int:
         cfg = with_loops(cfg, a.loops, a.cpu_check)
         tasks, snap = cb.load_tasks(cfg, a.bench)
         spec = cb.bench_spec(cfg, a.bench)
-        run = cb.start_run(out, a.bench, snap, cb.interpreter(spec))
+        run = start_run(out, a.bench, snap, cb.interpreter(spec))
         if not run.get("validate"):
             require(a.validated_by, "DORY-VALIDATE: a new run needs --validated-by RUN0")
             run = adopt_validation(out, run, cb.run_dir(a.validated_by), spec)
@@ -490,27 +660,28 @@ def main(argv=None) -> int:
                 f"DORY-LOOPS: the run is at {(run.get('loops') or {}).get('asked')} loops; a run holds one level")
         cfg = cb.with_bench_budget(cb.with_thinking(cfg, a.thinking == "on"), spec)
         base, facts = base_model(cfg)
-        cb.update_run(out, thinking=a.thinking, engine=cfg["engine"], base=facts,
-                      loops=run.get("loops") or {"asked": a.loops})
+        update_run(out, thinking=a.thinking, engine=cfg["engine"], base=facts,
+                   loops=run.get("loops") or {"asked": a.loops})
         todo, subset = cb.split_excluded(spec, tasks)[0], None
         if a.sample:
             todo = sample(todo, a.sample)
             subset = {"sample": a.sample, "task_ids": [t["task_id"] for t in todo]}
         bus = a.bus or "cpu"
         identity = None if a.cpu_check else cb.card_identity([bus])[bus]
+        power = None if a.cpu_check else card_power(bus)
         stop = threading.Event()
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: stop.set())
         meta = generate(cfg, a.bench, out / f"pass-{a.pass_no}", server_factory(cfg, base, facts["layers"], a.cpu_check),
                         bus, facts, todo, snap, identity, subset, a.cpu_check, stop,
                         out.parent / STOP_FILE, utc(a.stop_at) if a.stop_at else None,
-                        lambda f: cb.update_run(out, loops=f["loops"]))
+                        lambda f, seg: on_server_start(out, a.pass_no, f, seg), power)
         if meta.get("stopped"):
             print(json.dumps({"stopped": meta["stopped"], "done": meta["done"], "tasks": meta["tasks"]}))
             return STOPPED
         print(json.dumps({k: meta[k] for k in ("seconds", "replies_sha256", "loops")}))
-    except (cb.BenchError, gs.ServerError, sb.SandboxError, mf.ManifestError) as e:
-        print(f"[dory] FAILED: {e}", file=sys.stderr)
+    except (cb.BenchError, gs.ServerError, sb.SandboxError, mf.ManifestError, OSError) as e:  # OSError: the server went away
+        print(f"[dory] FAILED: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
     return 0
 
