@@ -65,6 +65,11 @@ OWN_KEYS = {"engine", "build_caveat", "base", "server", "loops"}
 HELD_SERVER = ("context", "flags", "cache_off_flags", "cache_on_flags", "seed", "idle_mib", "ready_seconds",
                "request_seconds")
 STOP_FILE = "DORY-STOP"
+# DORY-ORDER: a round's configurations in the order they run. BigCodeBench-Hard with thinking on is the
+# primary comparison's configuration, so it runs before HumanEval+ with thinking on: a round that is cut
+# short loses a later configuration first. Round 1 ran HumanEval+ on before it; the order changes no reply.
+ROUND_ORDER = (("humanevalplus", "off"), ("bigcodebench-hard", "off"), ("bigcodebench-hard", "on"),
+               ("humanevalplus", "on"), ("bigcodebench", "off"))
 CPU_PREFIX = "dory-cpucheck-"
 STOPPED = 3  # exit code: stopped at a problem's end, resumable
 require = cb.require
@@ -634,8 +639,8 @@ def on_server_start(out: Path, pass_no: int, facts: dict, seg: dict) -> None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("step", choices=["generate", "report", "summary"])
-    ap.add_argument("run", nargs="+")
+    ap.add_argument("step", choices=["generate", "report", "summary", "order"])
+    ap.add_argument("run", nargs="*")
     ap.add_argument("--bench", default="humanevalplus")
     ap.add_argument("--pass", dest="pass_no", type=int, default=1)
     ap.add_argument("--thinking", choices=["off", "on"])
@@ -650,6 +655,11 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     try:
         cfg = load_config()
+        if a.step == "order":  # DORY-ORDER: one "bench thinking" line a configuration, for the round's driver
+            require(not a.run, "DORY: order takes no run")
+            require({b for b, _ in ROUND_ORDER} <= set(cfg["benchmarks"]), "DORY-ORDER: a benchmark the config does not have")
+            print("\n".join(f"{bench} {thinking}" for bench, thinking in ROUND_ORDER))
+            return 0
         if a.step == "summary":
             for name in a.run:
                 print(json.dumps(summary(cb.run_dir(name))))

@@ -605,3 +605,17 @@ def test_the_power_cap_is_in_the_pass_and_each_segment(tmp_path):
     cap = {"bus": "bus-a", "limit_w": 250.0}
     meta = run_generate(tmp_path, n=2, power=cap)
     assert meta["segments"][0]["power"] == cap and meta["cards"][0]["power"] == cap
+
+
+def test_a_round_runs_the_primary_configuration_before_humanevalplus_with_thinking_on(capsys):
+    """DORY-ORDER: five configurations, each once; the thinking-off pair first, full BigCodeBench last."""
+    order = list(dory.ROUND_ORDER)
+    assert sorted(order) == sorted([("humanevalplus", "off"), ("humanevalplus", "on"), ("bigcodebench-hard", "off"),
+                                    ("bigcodebench-hard", "on"), ("bigcodebench", "off")])
+    assert order.index(("bigcodebench-hard", "on")) < order.index(("humanevalplus", "on"))
+    assert order[:2] == [("humanevalplus", "off"), ("bigcodebench-hard", "off")] and order[-1] == ("bigcodebench", "off")
+    assert dory.main(["order"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["humanevalplus off", "bigcodebench-hard off", "bigcodebench-hard on",
+                                                    "humanevalplus on", "bigcodebench off"]
+    assert dory.main(["order", "some-run"]) == 1
+    assert dory.main(["generate"]) == 1 and dory.main(["report"]) == 1
