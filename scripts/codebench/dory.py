@@ -444,7 +444,7 @@ FIXED = ("bench", "snapshot", "engine", "build_caveat", "base", "server", "decod
 def generate(cfg: dict, bench: str, out: Path, make_server, bus: str, base_facts: dict, tasks: list[dict],
              snap: dict, identity: dict | None = None, subset: dict | None = None, cpu: bool = False,
              stop: threading.Event | None = None, stop_file: Path | None = None, stop_at: datetime | None = None,
-             on_start=None, power: dict | None = None) -> dict:
+             on_start=None, power: dict | None = None, call=cb.call) -> dict:
     """One card, one loop level, every problem in order. Each reply is synced to the disk before
     the next problem starts, so a pass resumes at its next problem after a clean stop, a failed call
     or a hard stop. Writes replies.jsonl (sorted by task_id) and pass.json when the last problem is
@@ -508,7 +508,7 @@ def generate(cfg: dict, bench: str, out: Path, make_server, bus: str, base_facts
                     stopped = stop_reason(stop, stop_file, stop_at)
                     if stopped:
                         break
-                    res = cb.call(srv, cfg, cb.user_message(cfg, spec, t))
+                    res = call(srv, cfg, cb.user_message(cfg, spec, t))  # codebench's call, or another model's
                     state = card()
                     mib = state.get("mib")
                     if mib is not None and (seg["card_mib_peak"] is None or mib > seg["card_mib_peak"]):

@@ -29,3 +29,12 @@ repo_id = "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF"
 revision = "a08b6fd522cfca5b2a5d63cb075073da944125c9"
 local_dir = "nvidia--NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF"
 allow_patterns = ["NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16.gguf"]
+
+# INKLING-MODEL (Todd, 2026-12-27): Inkling 2 Mini, a looped mixture of experts fixed at 3 loops, in
+# ggml-org's Q8_0 GGUF, for a coding baseline beside Granite's (config/codebench-inkling.toml).
+# One file of the repository: no vision file, no drafter.
+[models."inkling-2-mini-gguf"]
+repo_id = "ggml-org/Inkling-2-Mini-GGUF"
+revision = "0bdc580634ceac4c4d921f452777bf44228de9af"
+local_dir = "ggml-org--Inkling-2-Mini-GGUF"
+allow_patterns = ["Inkling-2-Mini-Q8_0.gguf"]

@@ -1,0 +1,64 @@
+# INKLING (Todd, 2026-12-27): s121's benchmarks on a third model, Inkling 2 Mini, on bare llama.cpp,
+# one copy per card (scripts/codebench/inkling.py). It is a looped mixture of experts, fixed at 3
+# loops by its file, so there is no loop matrix.
+#
+# This file is laid over config/codebench.toml and may name only what is below. Every other
+# setting is s121's and is read from that file: the snapshots and exclusions, the prompt, greedy
+# decoding and its budgets, the contexts, the server's flags, cache flags and seed, the sandbox.
+# Locations come from .env only: WEAVER_TRAIN_INKLING_TOOLCHAIN (this engine's build, in a folder
+# of its own) and WEAVER_TRAIN_MODEL_STORE (the model file).
+
+# INKLING-ENGINE: a label of its own. Never pooled with llama-cpp-gguf (Granite, the s80 build),
+# llama-cpp-dory-gguf or python-hf.
+engine = "llama-cpp-inkling-gguf"
+build_caveat = "stock llama.cpp release v1.2.0, our CUDA build of it, where Granite's rows are the s80 build; ggml-org's Q8_0 file"
+
+[base]
+# INKLING-BASE: ggml-org's Q8_0 GGUF (manifests/models/inkling-2-mini-gguf.json). No vision file,
+# no drafter, no adapter.
+model = "inkling-2-mini-gguf"
+file = "Inkling-2-Mini-Q8_0.gguf"
+gguf_sha256 = "d57542f8aea5d7639beba5fc4ae7f584754916f63ac5d5a69328c27f652f45da"
+tree = "037024471d7536f23ded518da1ad31797d211af0cc2010bc484b29cd58f31267"
+repo_id = "ggml-org/Inkling-2-Mini-GGUF"
+revision = "0bdc580634ceac4c4d921f452777bf44228de9af"
+template_sha256 = "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc"
+
+[server]
+# INKLING-SERVER: github.com/ggml-org/llama.cpp at the tag v1.2.0. binary_sha256 is our build's:
+# a rebuild is a new sum here.
+source = "https://github.com/ggml-org/llama.cpp"
+source_tag = "v1.2.0"
+source_commit = "7b923e60af99239b876f33c192b736623ab573cf"
+build_dir = "build-inkling-cuda"
+binary_sha256 = "8c166d9e234d67e50e224ead519c9a74905d955352f8fa80dedda410a535f8de"
+version = "version: 1.2.0-dev (build 13368, commit 7b923e60a)"
+build_info = "b13368-7b923e60a"
+# Added after s121's flags: the loader's lines (the device) are written at verbosity 4 only.
+extra_flags = ["-lv", "4"]
+
+[loops]
+# INKLING-LOOPS: the file fixes the loop count; no flag sets it. It is read from the file at every
+# start and must be this.
+key = "inkling2_loop.loop.count"
+count = 3
+
+[thinking]
+# INKLING-THINK: what cannot be held from s121. This model has no enable_thinking and no <think>
+# tags. Thinking is the template's reasoning_effort, written into a system message as a number.
+# The template adds no reply header: the render ends at the user message's end, and the model writes
+# its own messages, each <|message_model|>, a kind, the text, <|end_message|>. The reasoning is the
+# messages of kind <|content_thinking|>; the answer is the text of the <|content_text|> messages.
+off = "none"     # the template writes 0
+on = "high"      # the template writes 0.9; it is the template's default
+level_off = "0"
+level_on = "0.9"
+head = "<|message_system|><|content_text|>Thinking effort level: {level}<|end_message|>"
+user_open = "<|message_user|><|content_text|>"
+end_message = "<|end_message|>"
+# Token ids, checked against the file's vocabulary at every start.
+message_model = 200001
+content_text = 200004
+content_thinking = 200008
+end_message_id = 200010
+end_sampling = 200006
