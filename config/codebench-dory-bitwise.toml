@@ -1,0 +1,27 @@
+# BITWISE (scripts/codebench/dory_bitwise.py): the Dory bitwise check. It scores nothing.
+# Everything a server is started with comes from config/codebench-dory.toml, as in the rounds.
+
+# One recorded seed for the sampled decode. Greedy does not use a seed, so greedy alone does not test it.
+seed = 20261229
+
+[sampled]
+temperature = 1.0
+top_p = 0.95
+
+# The logits binary: the rounds' pinned source with scripts/codebench/dory-logits.patch, built with
+# the rounds' CUDA flags in a folder of its own (WEAVER_TRAIN_DORY_LOGITS_TOOLCHAIN). It is a second
+# binary with its own sum. The rounds never use it.
+[logits]
+patch_sha256 = "d5a72af0ac6fdea21262a1d611b98dcc742def621784f352739773b6e2aa819c"
+build_dir = "build-dory-logits-cuda"
+binary_sha256 = "b4b148b324f4cb7fbf2cc9b1b203a097005e3687d954e8fc9505303113345e18"
+
+# The problem of each benchmark, and the three others the clear leg answers between its two replies.
+# The others are the problems whose thinking-on replies were shortest at every loop level in the rounds.
+[problems.humanevalplus]
+p = "HumanEval/0"
+others = ["HumanEval/28", "HumanEval/7", "HumanEval/16"]
+
+[problems.bigcodebench-hard]
+p = "BigCodeBench/100"
+others = ["BigCodeBench/326", "BigCodeBench/763", "BigCodeBench/636"]
