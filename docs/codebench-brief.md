@@ -189,18 +189,24 @@ Each program runs once in the sandbox on the HumanEval+ test, and once more on t
   solution passes here.
 
 **CB-SANDBOX.** The generated code runs only in the sandbox (`scripts/codebench/sandbox.py`,
-`scripts/codebench/sandbox_init.py`). It uses `unshare` with a user, network, mount and PID
-namespace.
+`scripts/codebench/sandbox_init.py`). It uses `unshare` with a user, network, mount, PID, IPC and
+host-name namespace.
 - **No network.** The program has only a loopback interface, and it is down.
-- **File system:** read-only everywhere but one throwaway folder per problem, which is deleted
-  afterwards, and a private `/tmp`.
-  - The private `/tmp` (256 MiB) and `/dev/shm` (64 MiB) are fresh, empty tmpfs mounts that only
-    the sandbox's mount namespace sees, and they go with it. Some BigCodeBench tasks write to
-    `/tmp`, and multiprocessing needs `/dev/shm`. The host's `/tmp` stays
-    read-only under it and is never visible. A work folder under `/tmp` is refused.
-  - A mount that refuses the read-only remount is hidden under an empty read-only tmpfs.
-  - The sandbox refuses to run if any visible writable mount is left, or if a write probe in a
-    usual place works.
+- **File system:** the program sees only its own folder and what it needs to run. The sandbox builds
+  a new root for each program from a list of what is let in, and changes into it:
+  - one throwaway folder per problem, the only place the program can write. It is deleted afterwards;
+  - the interpreter's folders (its prefix and its base prefix, with the links that lead to them) and
+    the system's programs and libraries under `/usr`, all read-only;
+  - an `/etc` with the loader's files, the time zone, and a `passwd`, `group`, `nsswitch.conf` and
+    `hosts` that the sandbox writes; its own `/proc`; a `/dev` with `null`, `zero`, `full`, `random`
+    and `urandom`;
+  - a private `/tmp` (256 MiB) and `/dev/shm` (64 MiB): fresh, empty tmpfs mounts that go with the
+    sandbox. Some BigCodeBench tasks write to `/tmp`, and multiprocessing needs `/dev/shm`. A work
+    folder under `/tmp` is refused.
+  - Nothing else of the machine's file system is in the new root.
+  - The sandbox refuses to run if the mounts are not exactly the expected ones, if any mount but the
+    folder, `/tmp`, `/dev/shm` and the device files is writable, if the root holds a name that is not
+    expected, or if a write probe outside the folder works.
 - **Limits** (`prlimit`):
   - 4 GiB of address space;
   - 60 s of CPU (soft; the hard limit is 65 s);
@@ -223,8 +229,8 @@ namespace.
     cannot write the uid map. After the raw `unshare(2)`, the remount gets EPERM, because the
     kernel locks the flags of mounts inherited from the outer namespace.
 - **Self-test:** `sandbox-check` runs probes for network, writes, memory, CPU, wall clock,
-  processes, GPU visibility, the private `/tmp` and `/dev/shm`, multiprocessing, capabilities,
-  remounts, a nested namespace and the main-block rule, with the benchmark's own
+  processes, GPU visibility, what is let in, the private `/tmp` and `/dev/shm`, multiprocessing,
+  capabilities, remounts, a nested namespace and the main-block rule, with the benchmark's own
   limits and interpreter. The memory and process probes go past the run's own limits. `score` runs it first and stops on any miss.
 
 **CB-VALIDATE.** Before any generation, the canonical solutions run through the same sandbox.
