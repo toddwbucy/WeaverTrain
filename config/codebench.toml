@@ -172,6 +172,7 @@ processes = 1024           # threads count: tensorflow's pools pass 64; the offi
 [benchmarks.bigcodebench.exclude]
 # CB-EXCLUDE: canonical solutions that fail in the sandbox (validated 2026-12-19, environment 5bbe84fd).
 "BigCodeBench/101" = "needs the network, which the sandbox has none of: fetches the Boston housing data from a live URL"
+"BigCodeBench/176" = "looks up the names of live internet addresses, and a run has no network"
 "BigCodeBench/177" = "needs nltk data the environment lacks (punkt); nltk downloads it at run time, and the sandbox has no network"
 "BigCodeBench/290" = "needs nltk data the environment lacks (stopwords); nltk downloads it at run time, and the sandbox has no network"
 "BigCodeBench/314" = "needs the network, which the sandbox has none of: makes a live HTTPS request"

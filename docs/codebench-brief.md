@@ -91,12 +91,12 @@ agent-minus-baseline difference is read, as for the Rust snapshot (`docs/decisio
 - **HumanEval/32** is excluded. Its test calls `_poly(*candidate(*inp), inp)`, which unpacks the
   float that `find_zero` returns, so every solution raises `TypeError`. This holds in both files
   at the pinned revision.
-- **BigCodeBench:** 24 of the full set's 1140 tasks are excluded, 6 of them in Hard's 148. Each has
+- **BigCodeBench:** 25 of the full set's 1140 tasks are excluded, 6 of them in Hard's 148. Each has
   its reason in the config:
-  - 7 need the network: 1005, 101, 1012, 1038, 1040, 314, 590.
+  - 8 need the network: 1005, 101, 1012, 1038, 1040, 176, 314, 590.
   - 17 need nltk data that the environment lacks, and nltk downloads it at run time: 177, 290,
     332, 334, 376, 383, 633, 635, 655, 658, 726, 734, 806, 808, 849, 940, 1109.
-  - Hard keeps 142 tasks, and the full set keeps 1116.
+  - Hard keeps 142 tasks, and the full set keeps 1115.
 - Both HumanEval+ scores, HumanEval+ and base, are out of 163 tasks. The exclusion and its reason are in the
   config and in the record. Its base test is sound, but the task is not generated.
 
