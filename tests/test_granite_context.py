@@ -81,6 +81,7 @@ def test_explicit_map_checks_actual_parameters(change, reason):
         trainer.check_granite_device_map(placement, profile.training_device_map())
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("phase", ["before", "after"])
 def test_probe_refuses_wrong_layer_before_forward(probe_world, monkeypatch, phase):
     """GRANITE-MEMORY: validate actual placement at both probe load boundaries."""
