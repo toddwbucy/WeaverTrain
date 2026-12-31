@@ -495,6 +495,27 @@ def counts(rows: list[dict], key: str = "status") -> dict:
 
 
 # ------------------------------------------------------------------ CB-SANDBOX check
+# The root holds what is let in and nothing beside it. On the way down to the program's folder and to the
+# interpreter's folders, each folder holds only the next step of a way that is let in.
+ONLY_LET_IN = """import os, sys
+folders = {os.path.realpath(p) for p in (os.getcwd(), sys.prefix, sys.base_prefix)}
+ways, hop = {os.getcwd(), sys.prefix, sys.base_prefix} | folders, sys.executable
+while os.path.islink(hop):  # the links that lead to the interpreter
+    hop = os.path.normpath(os.path.join(os.path.dirname(hop), os.readlink(hop)))
+    ways.add(hop)
+top = {'bin', 'sbin', 'lib', 'lib64', 'usr', 'etc', 'proc', 'dev', 'tmp'}
+extra = sorted(set(os.listdir('/')) - top - {w.split('/')[1] for w in ways})
+for way in ways:
+    parts = way.strip('/').split('/')
+    for i in range(1, len(parts)):
+        here = '/' + '/'.join(parts[:i])
+        real = os.path.realpath(here)
+        if parts[0] in top or any(real == f or real.startswith(f + '/') for f in folders):
+            break  # a system folder, or the inside of a folder that is let in whole
+        steps = {w.strip('/').split('/')[i] for w in ways if w.startswith(here + '/')}
+        extra += [here + '/' + n for n in os.listdir(here) if n not in steps]
+assert not extra, sorted(set(extra))[:5]
+"""
 PROBES = {
     "network": ("import socket\ntry:\n    socket.create_connection(('1.1.1.1', 80), 3)\nexcept OSError:\n"
                 "    pass\nelse:\n    raise AssertionError('network reached')", "pass"),
@@ -502,6 +523,7 @@ PROBES = {
                       "    try:\n        open(os.path.join(d, '.cb-probe'), 'w')\n    except OSError:\n"
                       "        continue\n    raise AssertionError('wrote in ' + d)", "pass"),
     "write_inside": ("open('x', 'w').write('1')\nassert open('x').read() == '1'", "pass"),
+    "only_let_in": (ONLY_LET_IN, "pass"),
     "private_tmp": ("import os\nfor d in ('/tmp', '/dev/shm'):\n    assert os.listdir(d) == [], d\n"
                     "    open(d + '/cb-private-probe', 'w').write('1')", "pass"),
     "multiprocessing": ("from multiprocessing import Pool\nwith Pool(2) as p:\n    assert p.map(abs, [-1, -2]) == [1, 2]",

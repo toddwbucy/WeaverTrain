@@ -2,14 +2,19 @@
 
 The program runs as
 
-    unshare -r -n -m -p -f --mount-proc --kill-child  /usr/bin/python3 -I sandbox_init.py WORK --
+    unshare -r -n -m -p -f -i -u --mount-proc --kill-child
+        /usr/bin/python3 -I sandbox_init.py WORK --ro PREFIX --ro BASE_PREFIX [--link LINK]... --
         setpriv (every capability dropped, for good) --
         prlimit --as --cpu (soft:soft+5) --nproc --fsize --nofile --core=0 --  PYTHON -I -B program.py
 
-with an empty environment but PATH, HOME (the folder), TMPDIR (the private /tmp), LANG, PYTHONHASHSEED=0,
-one BLAS thread and no visible GPU. stdin is empty; stdout and stderr go to files in the folder
-(capped by the file-size limit) and only their tails are kept. A program past the wall-clock
-cap is killed with its whole process group. The folder is deleted afterwards.
+It sees only its own folder. sandbox_init.py builds a new root that holds a list of things and
+nothing else: the folder (the one place that can be written), the interpreter's two folders (its
+prefix and its base prefix, read-only, with the links they are reached through), the system's
+programs and libraries, and a private /tmp and /dev/shm. Nothing else of the host's file system is there. The environment is empty but PATH,
+HOME (the folder), TMPDIR (the private /tmp), LANG, PYTHONHASHSEED=0, one BLAS thread and no
+visible GPU. stdin is empty; stdout and stderr go to files in the folder (capped by the file-size
+limit) and only their tails are kept. A program past the wall-clock cap is killed with its whole
+process group. The folder is deleted afterwards.
 
 The folder holds two files. solution.py is the program under test: the code, then the test.
 program.py is the runner. It executes solution.py as a module named __cb_solution__, never as
@@ -21,6 +26,7 @@ through a sentinel line that carries a nonce the program cannot know in advance:
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import signal
@@ -67,10 +73,41 @@ class SandboxError(RuntimeError):
     pass
 
 
+def links_met(path: str) -> list[str]:
+    """Every link that is followed when PATH is resolved, in order."""
+    met, todo, here = [], [c for c in os.path.abspath(path).split("/") if c], "/"
+    while todo:
+        step = os.path.join(here, todo.pop(0))
+        if os.path.islink(step):
+            if step in met or len(met) > 40:
+                raise SandboxError(f"CB-SANDBOX: the links of {path} go in a circle")
+            met.append(step)
+            target = os.path.normpath(os.path.join(here, os.readlink(step)))
+            todo, here = [c for c in target.split("/") if c] + todo, "/"
+        else:
+            here = step
+    return met
+
+
+@functools.lru_cache(maxsize=None)
+def let_in(python: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """What of PYTHON the program may read: its prefix and its base prefix as real folders, and the links
+    outside these folders through which they and the interpreter are reached."""
+    out = subprocess.run([python, "-I", "-c", "import sys; print(sys.prefix); print(sys.base_prefix)"],
+                         capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"}, timeout=120)
+    stated = out.stdout.split("\n")
+    if out.returncode != 0 or len(stated) != 3 or not all(os.path.isabs(p) for p in stated[:2]):
+        raise SandboxError(f"CB-SANDBOX: {python} does not name its folders: {out.stderr.strip()[-200:]}")
+    folders = tuple(dict.fromkeys(os.path.realpath(p) for p in stated[:2]))
+    met = [link for p in (*stated[:2], python) for link in links_met(p)]
+    outside = [link for link in met if not any(link.startswith(f.rstrip("/") + "/") for f in folders)]
+    return folders, tuple(dict.fromkeys(outside))
+
+
 def command(limits: dict, python: str, work: Path) -> list[str]:
     mib = 2**20
-    return ["unshare", "-r", "-n", "-m", "-p", "-f", "--mount-proc", "--kill-child",
-            SYSTEM_PYTHON, "-I", str(INIT), str(work), "--",
+    return ["unshare", "-r", "-n", "-m", "-p", "-f", "-i", "-u", "--mount-proc", "--kill-child",
+            SYSTEM_PYTHON, "-I", str(INIT), str(work), *(a for flag, paths in zip(("--ro", "--link"), let_in(python)) for p in paths for a in (flag, p)), "--",
             *DROP_CAPS,
             "/usr/bin/prlimit", f"--as={limits['address_space_mib'] * mib}", f"--cpu={limits['cpu_seconds']}:{limits['cpu_seconds'] + 5}",
             f"--nproc={limits['processes']}", f"--fsize={limits['file_size_mib'] * mib}",

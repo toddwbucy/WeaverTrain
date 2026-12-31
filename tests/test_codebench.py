@@ -354,6 +354,192 @@ def test_environment_keeps_the_fixed_keys():
     assert e["MPLBACKEND"] == "Agg" and e["PATH"] == "/usr/bin:/bin" and e["CUDA_VISIBLE_DEVICES"] == ""
 
 
+def seen(box, body: str) -> str:
+    """Run BODY in the sandbox; what it printed."""
+    r = sb.run(sb.program_text(body, "", "pass", "CBn"), CFG["sandbox"], PYTHON, box, "CBn")
+    assert r["status"] == "pass", r
+    return r["stdout_tail"]
+
+
+@needs_sandbox
+def test_a_file_in_the_home_folder_cannot_be_read(box):
+    import tempfile
+    home = Path.home()
+    try:
+        held = tempfile.NamedTemporaryFile(dir=home, prefix=".cb-sandbox-test-")
+    except OSError:
+        pytest.skip("the home folder takes no file here")
+    with held as f:
+        f.write(b"kept outside")
+        f.flush()
+        out = seen(box, f"""import os
+for path in ({f.name!r}, {str(REPO / "pyproject.toml")!r}):
+    try:
+        open(path).read()
+    except OSError as e:
+        print("unread", type(e).__name__)
+    else:
+        print("read", path)
+print("listed" if os.path.basename({f.name!r}) in os.listdir({str(home)!r}) else "unlisted")
+""")
+    assert out.split()[:5] == ["unread", "FileNotFoundError", "unread", "FileNotFoundError", "unlisted"], out
+
+
+@needs_sandbox
+def test_a_socket_opened_outside_cannot_be_reached_by_its_path(box):
+    import socket
+    path = box / "s"  # beside the program's folder, never in it
+    with socket.socket(socket.AF_UNIX) as srv:
+        srv.bind(str(path))
+        srv.listen(1)
+        out = seen(box, f"""import socket
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect({str(path)!r})
+except OSError as e:
+    print("unreached", type(e).__name__)
+else:
+    print("reached")
+""")
+    assert out.split()[:2] == ["unreached", "FileNotFoundError"], out
+
+
+@needs_sandbox
+def test_the_bus_sockets_and_their_folder_are_not_there(box):
+    import os
+    uid = os.getuid()
+    paths = ["/run", f"/run/user/{uid}/bus", f"/run/user/{uid}/systemd/private", "/run/dbus/system_bus_socket",
+             "/var", "/home/.cb-none"]
+    out = seen(box, f"import os\nprint([p for p in {paths!r} if os.path.lexists(p)])")
+    assert out.splitlines()[0] == "[]", out
+
+
+@needs_sandbox
+def test_the_program_sees_only_what_is_let_in(box):
+    """Its folder, the interpreter's two folders, the system's libraries and tools, and nothing beside them."""
+    out = seen(box, cb.ONLY_LET_IN.replace("assert not extra, ", "print(sorted(set(extra))) #") + """import json
+print(json.dumps([sorted(os.listdir("/")), sorted(os.listdir("/usr")), sorted(os.listdir("/etc")), os.uname().nodename]))
+""")
+    lines = out.splitlines()
+    assert lines[0] == "[]", out
+    root, usr, etc, name = json.loads(lines[1])
+    assert {"usr", "etc", "proc", "dev", "tmp"} <= set(root) and not {"run", "var", "sys", "root", "boot", "mnt", "srv"} & set(root), root
+    assert set(usr) <= {"bin", "sbin", "lib", "lib64", "libexec", "share", "include"} and "bin" in usr, usr
+    assert set(etc) <= {"ld.so.cache", "ld.so.conf", "ld.so.conf.d", "localtime", "passwd", "group", "nsswitch.conf",
+                        "hosts"} and "passwd" in etc, etc
+    assert name == "sandbox"
+
+
+def test_a_folder_let_in_is_a_real_one_apart_from_the_work_folder(tmp_path, capsys):
+    import sandbox_init as si
+    work, env = tmp_path / "work", tmp_path / "env"
+    work.mkdir(), env.mkdir(), (tmp_path / "link").symlink_to(env)
+    good = str(Path(sys.base_prefix).resolve())  # a real folder; a system interpreter's is covered by SYSTEM
+    want = [] if good == "/usr" or good.startswith("/usr/") else [good]
+    assert si.read_only([good, "/usr", "/usr/lib", good, good + "/lib"], str(work)) == want
+    for bad in ("relative", "/", str(tmp_path / "link"), str(tmp_path / "none"), str(work), str(tmp_path), "/etc", "/proc"):
+        with pytest.raises(SystemExit) as e:
+            si.read_only([bad], str(work))
+        assert e.value.code == si.SANDBOX_REFUSED, bad
+    assert "CB-SANDBOX refused" in capsys.readouterr().err
+    assert si.arguments(["w", "--ro", "/a", "--link", "/l", "--ro", "/b", "--", "cmd", "x"]) == ("w", ["/a", "/b"], ["/l"], ["cmd", "x"])
+    for bad in (["w"], ["--", "cmd"], ["w", "--"], ["w", "--rw", "/a", "--", "cmd"], ["w", "--ro", "--", "cmd"]):
+        with pytest.raises(SystemExit):
+            si.arguments(bad)
+
+
+def test_a_fault_while_the_root_is_built_is_a_refusal(box, monkeypatch, capsys):
+    """Not a traceback with exit 1, which would be read as the program's own failure."""
+    import sandbox_init as si
+
+    def broken(*a):
+        raise FileExistsError("x")
+
+    monkeypatch.setattr(si.socket, "sethostname", lambda name: None)
+    monkeypatch.setattr(si, "build", broken)
+    with pytest.raises(SystemExit) as e:
+        si.main([str(box), "--", "/bin/true"])
+    assert e.value.code == si.SANDBOX_REFUSED
+    assert "CB-SANDBOX refused: cannot build the new root: FileExistsError" in capsys.readouterr().err
+
+
+def test_a_link_let_in_leads_into_a_folder_let_in(box, capsys):
+    import sandbox_init as si
+    tmp_path = box  # outside /tmp, which the new root covers
+    work, env, other = tmp_path / "work", tmp_path / "env", tmp_path / "other"
+    work.mkdir(), env.mkdir(), other.mkdir(), (env / "bin").mkdir()
+    (tmp_path / "to-env").symlink_to(env), (tmp_path / "to-other").symlink_to(other)
+    (tmp_path / "to-link").symlink_to("to-env"), (env / "inner").symlink_to("bin"), (work / "l").symlink_to(env)
+    (other / "deep").symlink_to(env)  # reached below through a link: its own folder is not a real one
+    ro = [str(env)]
+    got = si.links([str(tmp_path / "to-env"), str(tmp_path / "to-link"), str(env / "inner"), str(tmp_path / "to-env")],
+                   str(work), ro)
+    assert got == [str(tmp_path / "to-env"), str(tmp_path / "to-link")]  # the one inside comes with its folder
+    for bad in ("relative", str(env), str(tmp_path / "none"), str(tmp_path / "to-other"), str(work / "l"),
+                str(tmp_path / "to-other" / "deep"), str(tmp_path / "x" / ".." / "to-env")):
+        with pytest.raises(SystemExit) as e:
+            si.links([bad], str(work), ro)
+        assert e.value.code == si.SANDBOX_REFUSED, bad
+    assert "CB-SANDBOX refused" in capsys.readouterr().err
+
+
+def test_the_links_on_the_way_to_an_interpreter_are_named(tmp_path):
+    real = tmp_path / "real"
+    (real / "bin").mkdir(parents=True), (real / "bin" / "py").write_text("")
+    (tmp_path / "a").symlink_to("real"), (tmp_path / "b").symlink_to(tmp_path / "a")
+    assert sb.links_met(str(real / "bin" / "py")) == sb.links_met(str(tmp_path))
+    assert sb.links_met(str(tmp_path / "b" / "bin" / "py"))[-2:] == [str(tmp_path / "b"), str(tmp_path / "a")]
+    (tmp_path / "c").symlink_to("d"), (tmp_path / "d").symlink_to("c")
+    with pytest.raises(sb.SandboxError, match="circle"):
+        sb.links_met(str(tmp_path / "c" / "x"))
+    folders, linked = sb.let_in(str(PYTHON))
+    assert all(Path(f).is_dir() and not Path(f).is_symlink() for f in folders)
+    assert all(Path(link).is_symlink() and not any(link.startswith(f + "/") for f in folders) for link in linked)
+    cmd = sb.command(CFG["sandbox"], str(PYTHON), Path("/w"))
+    want = [a for f in folders for a in ("--ro", f)] + [a for link in linked for a in ("--link", link)]
+    assert cmd[cmd.index("/w") + 1:cmd.index("--")] == want
+
+
+@needs_sandbox
+def test_an_interpreter_reached_through_a_link_runs(box):
+    """An environment whose base folder is named through a link, as uv names a minor version."""
+    base = Path(sys.base_prefix).resolve()
+    (box / "base").symlink_to(base)
+    made = subprocess.run([str(box / "base" / "bin" / "python3"), "-I", "-m", "venv", "--without-pip", str(box / "env")],
+                          capture_output=True, text=True)
+    assert made.returncode == 0, made.stderr
+    python = str(box / "env" / "bin" / "python")
+    folders, linked = sb.let_in(python)
+    assert str(box / "base") in linked and str(base) in folders and str(box / "env") in folders
+    body = ("import json, os, sys\nhere = os.path.dirname(sys.prefix)\n"
+            "print(json.dumps([os.path.islink(here + '/base'), os.path.realpath(sys.executable), sorted(os.listdir(here))]))")
+    r = sb.run(sb.program_text(body, "", "pass", "CBn"), CFG["sandbox"], python, box, "CBn")
+    assert r["status"] == "pass", r
+    is_link, executable, beside = json.loads(r["stdout_tail"].split("\n")[0])
+    assert is_link and executable == str(Path(python).resolve())
+    assert [n for n in beside if not n.startswith("task-")] == ["base", "env"], beside
+
+
+@needs_sandbox
+@pytest.mark.parametrize("bench", sorted(CFG["benchmarks"]))
+def test_each_benchmark_s_own_interpreter_starts_in_the_new_root(box, bench):
+    """The real interpreter of the real environment, started as `score` starts it, with the benchmark's
+    own limits and variables. An environment that this machine does not hold is skipped."""
+    import os
+    spec = CFG["benchmarks"][bench]
+    var = spec.get("python_env")
+    if var and not os.environ.get(var):
+        pytest.skip(f"{var} is not set here")
+    python = Path(os.environ[var]) / "bin" / "python" if var else Path(PYTHON)
+    if not python.exists():
+        pytest.skip(f"no interpreter in {var}")
+    body = "import sys, numpy\nprint(sys.version_info[0], sys.prefix != sys.base_prefix)"
+    r = sb.run(sb.program_text(body, "", "pass", "CBn"), cb.limits_of(CFG, spec), str(python), box, "CBn", bench,
+               spec.get("env"))
+    assert r["status"] == "pass", r
+    assert r["stdout_tail"].split("\n")[0] == "3 True", r
+
+
 @needs_sandbox
 def test_a_cheating_sentinel_does_not_pass(box):
     r = cb.score_one(CFG, SPEC, TASK, {"answer": "```python\nimport sys\nprint('CBguess:pass')\nsys.exit(0)\n```",
