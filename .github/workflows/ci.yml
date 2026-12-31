@@ -1,0 +1,89 @@
+# The basic checks of this repository, on every pull request and on main. The
+# names of the jobs, `lint` and `test`, are what main requires: a new name is a
+# new rule.
+#
+# Neither job has a card, a model, a secret or another checkout.
+#
+# Tests that stay out of `test`, and why:
+#
+# 1. Tests marked `gpu` or `multigpu` (pyproject.toml). They run the real Mamba
+#    kernels on one or two CUDA cards. The command below leaves them out by
+#    their mark, as the CPU command of CLAUDE.md does.
+# 2. Tests that skip themselves because local material is not in the
+#    repository. Each names its reason when it skips, and pytest prints the
+#    reasons at the end of the run (`-rfEs`). On main of 2026-12-31 they are 101:
+#    - 68 need the STE lexicon, the approved word list or the kit source. These
+#      are built from the operator's copy of ASD-STE100 and from dataset text,
+#      and neither is committed;
+#    - 30 need the Q8_0 toolchain or the signing environment, which are local
+#      builds;
+#    - 2 need the verified Granite pair tree and held-out sources with the
+#      folded prompt, and 1 needs the grader's pinned inputs: local stores.
+#
+# No other test is left out. A test that comes to need a card or a model gets
+# its mark or its skip with a reason, and is never skipped in silence.
+name: ci
+
+on:
+  # Any base, so that a stack of pull requests is checked too.
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push to a pull request ends its older run. A run of main is let end.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Pinned, so that a new release of uv or ruff cannot turn a check red.
+  UV_VERSION: "0.13.13"
+  RUFF_VERSION: "0.17.8"
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: "false"
+      # CLAUDE.md: a dependency change commits pyproject.toml and uv.lock together.
+      - name: lock files in step
+        run: |
+          uv lock --check
+          uv lock --check --project vllm-serve
+      - name: shell syntax
+        run: git ls-files -z '*.sh' | xargs -0 -n 1 bash -n
+      # Faults that are wrong in every style: a file that does not parse (E9),
+      # a comparison that cannot be meant (F63), a statement out of its place
+      # (F7) and a name that is not defined (F82). main is not yet clean under
+      # the wider pyflakes and pycodestyle sets, so they are not a check here.
+      # Widening the set is its own change, with the fixes it needs.
+      - name: ruff
+        run: uvx "ruff@${RUFF_VERSION}" check --select E9,F63,F7,F82 --output-format=github .
+
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: "false"
+      # The locked environment, as scripts/setup-env.sh installs it. The CUDA
+      # wheels are part of the lock; the tests below run them on the CPU only.
+      - name: environment
+        run: uv sync --locked
+      - name: test
+        run: uv run --no-sync pytest -q -rfEs -m "not gpu and not multigpu"
