@@ -302,6 +302,10 @@ def new_run(db, cfg: dict, *, adapter: str | None, sets: list[str] | None, hops:
         hops = hops or 2
     else:
         require(sets, "GRADER-PASS: a run needs sample sets")
+        # before anything is written: a misspelt set made a run with no row, or a shorter run than asked
+        carried = {name for r in st.rows(db, "samples") for name in r["set"].split(",")}
+        require(set(sets) <= carried,
+                f"GRADER-PASS: no row of the sample is in the set {', '.join(sorted(set(sets) - carried))}")
         hops = hops or cfg["forward"]["hops"]
     columns = st.column_order(hops)
     if reverse:
@@ -534,9 +538,14 @@ def accepted_count(db, run_id: str, row_ids: set[str]) -> int:
                if r["row_id"] in row_ids)
 
 
+def counts_as_forward(run: dict) -> bool:
+    """The one rule of both picks for a forward run: completed, over heldout, and no smoke run."""
+    return (run["status"] == "completed" and not run["decode"]["reverse"] and "heldout" in run["sets"]
+            and not run["decode"].get("only"))
+
+
 def forward_runs(db) -> list[dict]:
-    return [r for r in st.rows(db, "runs") if r["status"] == "completed" and not r["decode"]["reverse"]
-            and "heldout" in r["sets"] and not r["decode"].get("only")]
+    return [r for r in st.rows(db, "runs") if counts_as_forward(r)]
 
 
 def pick_forward(db, cfg: dict) -> dict:
@@ -567,8 +576,9 @@ def pick_stage_two(db, cfg: dict) -> dict:
     """GRADER-STAGE-TWO: one epoch for both directions, by accepted forward B on heldout plus reverse C
     passing checks 2 to 5; a tie goes to the earlier epoch."""
     held = heldout_rows(db)
+    # a forward run on another set than heldout is no forward run of an epoch: its accepted held-out rows are 0
     runs = [r for r in st.rows(db, "runs") if r["status"] == "completed" and r["adapter"]
-            and not r["decode"].get("only")]
+            and not r["decode"].get("only") and (r["decode"]["reverse"] or counts_as_forward(r))]
     cands = {}
     for run in runs:
         a = st.get(db, "adapters", name=run["adapter"])
