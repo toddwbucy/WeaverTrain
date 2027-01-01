@@ -1140,3 +1140,20 @@ def test_one_card_has_one_key_however_its_bus_is_spelled():
             cb.same_card(same[0], no_bus)
         with pytest.raises(cb.BenchError, match="CB-CARDS"):
             cb.same_card(no_bus, same[0])
+
+
+def test_an_interpreter_that_is_not_named_by_its_whole_path_is_refused_and_nothing_is_run(box, monkeypatch):
+    """#114, 3: the sandbox changes folder before it starts the interpreter. A path from the caller's folder then
+    names nothing there, the program never started, and the run was answered as the program's own exit:127. A
+    bare name was looked up in the sandbox's PATH, and the system's interpreter ran in place of the one meant."""
+    import os
+    here = Path(PYTHON).parent.parent
+    monkeypatch.chdir(here)
+    inner = os.path.relpath(PYTHON, here)
+    assert (here / inner).samefile(PYTHON) and not os.path.isabs(inner)
+    for python in (inner, "./" + inner, Path(inner), Path(PYTHON).name):
+        with pytest.raises(sb.SandboxError, match="CB-SANDBOX: the interpreter .* is not named by its whole path"):
+            sb.run(sb.program_text("x = 1", "", "pass", "CBn"), CFG["sandbox"], python, box, "CBn")
+        assert list(box.iterdir()) == []
+        with pytest.raises(sb.SandboxError, match="is not named by its whole path"):
+            sb.command(CFG["sandbox"], python, Path("/w"), 7)
