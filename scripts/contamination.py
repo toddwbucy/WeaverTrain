@@ -20,6 +20,13 @@ Both snapshot schemas are read: SWE-bench style (repo "owner/name", base_commit,
 problem_statement) and Multi-SWE-bench (org + repo, base.sha, resolved_issues with
 their numbers and bodies; the issue bodies are the statement).
 
+The keys are searched in the example's decoded text: every string in it, one to a line. They are
+not searched in the JSON text of the example. There a line break or a tab is two letters, a
+backslash and n or t, and the letter joins the key: the commit has no word boundary before it, and
+the id is read one letter too long. An example can also hold JSON inside a string (a tool call's
+arguments). So the text is searched a second time with each such pair of letters, left after
+decoding, read as a space.
+
 Repo overlap (same owner/repo, case-insensitive) is counted but is not a match: it
 says where a match could be, not that the task is there.
 
@@ -50,6 +57,9 @@ HEX40 = re.compile(r"\b[0-9a-f]{40}\b")
 # long word run and is ~30x slower on this data (same matches).
 INSTANCE = re.compile(r"(?<![\w.-])[\w.-]+__[\w.-]+-\d+")
 GHREF = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/(\d+)", re.I)
+# A line break, tab or the like that is still written as an escape after decoding: one or more
+# backslashes and the letter. It stands in JSON that an example keeps inside a string.
+ESCAPE = re.compile(r"\\+[nrtfvb]")
 
 
 def norm(text: str) -> str:
@@ -87,35 +97,56 @@ def dataset_files(name: str) -> tuple[Path, list[str], str]:
     return root, data, m.tree_hash
 
 
+def decoded_text(value) -> str:
+    """Every string of a decoded example, one to a line: the keys, the values, and a number as written."""
+    out: list[str] = []
+
+    def walk(v) -> None:
+        if isinstance(v, str):
+            out.append(v)
+        elif isinstance(v, dict):
+            for k, x in v.items():
+                out.append(str(k))
+                walk(x)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                walk(x)
+        elif v is not None:
+            out.append(str(v))
+
+    walk(value)
+    return "\n".join(out)
+
+
 def examples(root: Path, files: list[str]):
-    """Yield (uuid, repo or None, user texts, full text) per example."""
+    """Yield (uuid, repo or None, user texts, decoded text) per example."""
     for rel in files:
         path = root / rel
         if path.suffix == ".jsonl":
             with open(path) as f:
                 for line in f:
-                    yield _example(json.loads(line), line)
+                    yield _example(json.loads(line))
         else:
             import pyarrow.parquet as pq
 
             pf = pq.ParquetFile(path)
             for i in range(pf.num_row_groups):
                 for row in pf.read_row_group(i).to_pylist():
-                    yield _example(row, json.dumps(row))
+                    yield _example(row)
 
 
-def _example(row: dict, raw: str):
+def _example(row: dict):
     msgs = row.get("messages") or []
     users = [m.get("content") or "" for m in msgs if m.get("role") in ("user", "human")]
     users = [u if isinstance(u, str) else json.dumps(u) for u in users]
     uuid = row.get("uuid")
     if not isinstance(uuid, str) or not uuid:
         raise ValueError("example without a uuid: a hit on it could not be dropped from training")
-    return uuid, row.get("repo"), users, raw
+    return uuid, row.get("repo"), users, decoded_text(row)
 
 
 def match(raw_tasks: list[dict], rows) -> dict:
-    """Match tasks against an iterable of (uuid, repo, user texts, raw text)."""
+    """Match tasks against an iterable of (uuid, repo, user texts, decoded text)."""
     tasks = [normalize(t) for t in raw_tasks]
     by_repo = defaultdict(list)
     for t in tasks:
@@ -137,6 +168,8 @@ def match(raw_tasks: list[dict], rows) -> dict:
     hits = defaultdict(lambda: defaultdict(set))  # task -> uuid -> keys
     for uuid, repo, users, raw in rows:
         n += 1
+        if "\\" in raw:  # JSON kept inside a string: search its escaped breaks as spaces too
+            raw = raw + "\n" + ESCAPE.sub(" ", raw)
         repo_l = (repo or "").lower()
         if repo_l:
             repo_rows[repo_l] += 1
