@@ -4,7 +4,7 @@
                                          [--max-tokens 32768]
                                          [--exclude var/ste/kit-500/source.jsonl ...]
     python scripts/ste_batch.py prepare  --name NAME [--part-size 100] [--prompt prompt-<sha12>.json]
-    python scripts/ste_batch.py run      --name NAME --model opencode/gemini-4-argon#high --budget USD
+    python scripts/ste_batch.py run      --name NAME --model PROVIDER/MODEL#VARIANT --budget USD
                                          [--parts p001,p002 | --limit K] [--repairs 2] [--jobs 4]
     python scripts/ste_batch.py status   --name NAME
     python scripts/ste_batch.py assemble --name NAME

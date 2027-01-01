@@ -13,6 +13,10 @@ seen the fix. From the model cards (read 2026-10-31):
 | granite-4.0-h-small | released 2025-10-02; no cutoff stated, so it is no later than that |
 | nemotron-3-nano-30b-a3b | pre-training 2025-06-25, post-training 2025-11-28 |
 
+granite-4.0-h-small was retired on 2026-10-31 (`docs/decisions.md`). The floor stands as
+it was set with both. Granite 4.2 30B, added on 2026-11-05 as the rewriter series, is
+not in this table.
+
 Floor: **created on or after 2025-12-01**.
 
 ## Pipeline
