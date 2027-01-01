@@ -48,7 +48,7 @@ def test_multi_swe_bench_issue_body_is_the_statement():
 def test_example_without_uuid_is_refused():
     import pytest
     with pytest.raises(ValueError, match="uuid"):
-        contamination._example({"repo": "r", "messages": []}, "{}")
+        contamination._example({"repo": "r", "messages": []})
 
 
 def test_shared_base_commit_hits_every_task():
@@ -58,3 +58,47 @@ def test_shared_base_commit_hits_every_task():
     assert out["tasks_matched"] == 2
     assert {h["task"] for h in out["hits"]} == {"acme__widget-42", "acme__widget-43"}
     assert out["drop"] == ["u9"]
+
+
+def read_back(tmp_path, texts: dict[str, str]):
+    """The examples as examples() reads them from a JSON-lines file."""
+    lines = [json.dumps({"uuid": u, "repo": "other/x", "messages": [{"role": "user", "content": "unrelated"},
+                                                                    {"role": "assistant", "content": t}]})
+             for u, t in texts.items()]
+    (tmp_path / "a.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return contamination.examples(tmp_path, ["a.jsonl"])
+
+
+def test_a_key_right_after_a_line_break_or_a_tab_is_found(tmp_path):
+    """In the JSON line a line break is the two letters backslash and n, and joins the word before to the key."""
+    for n, gap in enumerate((" ", "\n", "\t", "\r\n", "\x0c", "\u2192", "\u00a0", "\u2028")):  # the last three: \uXXXX in the line
+        folder = tmp_path / str(n)
+        folder.mkdir()
+        rows = read_back(folder, {"commit": f"git checkout{gap}{'a' * 40}\nthen build", "id": f"the task is{gap}acme__widget-42"})
+        out = contamination.match([SWE_TASK], rows)
+        assert {h["uuid"]: h["keys"] for h in out["hits"]} == {"commit": ["base_commit"], "id": ["instance_id"]}, repr(gap)
+
+
+def test_a_key_after_a_break_in_json_kept_as_a_string_is_found(tmp_path):
+    """A tool call's arguments are JSON inside a string: decoded once, its line break is still two letters."""
+    inner = {"commit": json.dumps({"command": f"git checkout\n{'a' * 40}"}), "id": json.dumps({"note": "see\tacme__widget-42"}),
+             "twice": json.dumps({"arguments": json.dumps({"command": f"cd x\ngit checkout\n{'a' * 40}"})})}
+    out = contamination.match([SWE_TASK], read_back(tmp_path, inner))
+    assert {h["uuid"]: h["keys"] for h in out["hits"]} == {"commit": ["base_commit"], "id": ["instance_id"], "twice": ["base_commit"]}
+
+
+def test_a_key_after_a_backslash_that_is_no_escape_is_found(tmp_path):
+    """The text as it is decoded is searched too: here the commit's first letter is the b after the backslash."""
+    out = contamination.match([MSB_TASK], read_back(tmp_path, {"path": "see objects\\" + "b" * 40}))
+    assert {h["uuid"]: h["keys"] for h in out["hits"]} == {"path": ["base_commit"]}
+
+
+def test_a_longer_id_or_commit_is_still_no_match(tmp_path):
+    near = {"n1": "xacme__widget-42 and acme__widget-421", "n2": "a" * 41, "n3": "the path C:\\new\\" + "c" * 40}
+    assert contamination.match([SWE_TASK], read_back(tmp_path, near))["hits"] == []
+
+
+def test_the_text_searched_holds_every_string_of_the_example():
+    row_ = {"uuid": "u", "repo": "r/x", "n": 7, "messages": [{"role": "user", "content": [{"text": "one\ntwo"}]}], "meta": {"k": None}}
+    text = contamination.decoded_text(row_)
+    assert all(part in text.split("\n") for part in ("u", "r/x", "7", "one", "two", "user", "content", "k"))
