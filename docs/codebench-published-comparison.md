@@ -7,6 +7,11 @@ All outside sources were read on 2026-12-23. "Measured" means computed by us fro
 
 ## Verdict
 
+**Correction, 2027-01-01.** BigCodeBench/176 is no longer scored: it needs the network, and a
+run has none. Without it our full-set numbers are 569 of 1115, 51.0% (48.1 to 54.0), with
+thinking off, and 664 of 1115, 59.6% (56.6 to 62.4), with thinking on. Every number below
+stands as it was reported, with 1116 tasks. No verdict changes.
+
 | benchmark, thinking | our pass@1 (95% interval) | nearest outside number | verdict |
 |---|---|---|---|
 | HumanEval+, off | 87.7% (81.8 to 91.9) | Granite 4.1 30B instruct: 85.37 (model card) or 85.98 (blog), settings not stated | **no like-for-like number**. The nearest, for a sibling model, is inside our interval. |
