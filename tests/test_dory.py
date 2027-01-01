@@ -371,6 +371,46 @@ def test_the_sample_is_spread_evenly_and_its_first_is_the_first():
         dory.sample(ts, 24)
 
 
+def test_a_trial_of_no_problem_is_refused_and_no_sample_is_every_problem():
+    """`--sample 0` read as no sample at all, and the command went on to the whole benchmark."""
+    ts = tasks(7)
+    assert dory.trial(ts, None) == (ts, None)
+    assert dory.trial(ts, 2) == ([ts[0], ts[3]], {"sample": 2, "task_ids": ["Toy/00", "Toy/03"]})
+    for n in (0, -1, 8):
+        with pytest.raises(cb.BenchError, match="DORY-SAMPLE"):
+            dory.trial(ts, n)
+
+
+@pytest.mark.parametrize("program", ["dory", "inkling"])
+def test_the_command_with_sample_0_starts_no_pass(program, tmp_path, monkeypatch, capsys):
+    import inkling
+    mod = {"dory": dory, "inkling": inkling}[program]
+    cfg = mod.load_config()
+    name = f"{program}-trial"
+    monkeypatch.setenv("WEAVER_TRAIN_CODEBENCH_STORE", str(tmp_path))
+    spec = cb.bench_spec(cfg, "humanevalplus")
+    snap = {"snapshot": "s", "tree_hash": "h", "tasks": 3}
+    monkeypatch.setattr(cb, "load_tasks", lambda c, bench: (tasks(3), snap))
+    monkeypatch.setattr(cb, "interpreter", lambda s: "python")
+    monkeypatch.setattr(cb, "split_excluded", lambda s, ts: (ts, []))
+    monkeypatch.setattr(mod, "base_model", lambda c: (tmp_path / "model.gguf", {"layers": COUNTS}))
+    monkeypatch.setattr(cb, "card_identity", lambda buses: {b: {"guest_bus": b} for b in buses})
+    monkeypatch.setattr(dory, "card_power", lambda bus: None)
+    monkeypatch.setattr(mod, "server_factory", lambda *a, **k: None)
+    monkeypatch.setattr(signal, "signal", lambda *a: None)   # main() sets handlers for a real pass; not in the test's process
+    started = []
+    monkeypatch.setattr(dory, "generate", lambda *a, **k: started.append(len(a[6])) or {"stopped": "test", "done": 0, "tasks": 0})
+    out = tmp_path / name
+    out.mkdir()
+    (out / "RUN.json").write_text(json.dumps({
+        "bench": "humanevalplus", "snapshot": snap, "validate": {"ok": True, "excluded": spec.get("exclude", {})},
+        "sandbox": {"ok": True}}))
+    argv = ["generate", name, "--thinking", "off", "--bus", "b", *(["--loops", "1"] if program == "dory" else [])]
+    assert mod.main([*argv, "--sample", "0"]) == 1 and "DORY-SAMPLE: 0 of 3 problems" in capsys.readouterr().err
+    assert started == []
+    assert mod.main([*argv, "--sample", "2"]) == dory.STOPPED and mod.main(argv) == dory.STOPPED and started == [2, 3]
+
+
 def test_the_stop_time_needs_a_zone():
     assert dory.utc("2026-12-28T14:45:00Z") == datetime(2026, 12, 28, 14, 45, tzinfo=timezone.utc)
     with pytest.raises(cb.BenchError, match="names no time zone"):

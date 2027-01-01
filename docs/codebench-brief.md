@@ -164,7 +164,8 @@ The rule used is recorded per task, and every raw reply is kept.
 
 **CB-ASSEMBLE.** How the program is put together:
 - If the code defines the entry point, the program is the prompt's preamble (its text before the
-  entry point's `def`: imports and given helpers), then the code.
+  entry point's `def`: imports and given helpers), then the code. `from __future__ import` lines at
+  the start of the code stay first, before the preamble: Python takes them nowhere else.
 - If it does not, the code completes the prompt.
 - Either way, the test follows. That makes `solution.py`.
 - A separate runner, `program.py`, executes `solution.py` as a module named `__cb_solution__`,
@@ -211,8 +212,14 @@ host-name namespace.
     folder, `/tmp`, `/dev/shm` and the device files is writable, if the root holds a name that is not
     expected, or if a write probe outside the folder works.
   - The sandbox's first process says how a run ended, on a file that the program never holds: a
-    refusal, or the program's exit status. A refusal stops the scoring, and so does a sandbox that
-    says nothing. A program that ends with status 9 by itself gets `exit:9`.
+    refusal, the program's exit status, or the signal that ended it. A refusal stops the scoring, and
+    so does a sandbox that says nothing. A program that ends with status 9 by itself gets `exit:9`,
+    and one that ends itself with status 130 gets `exit:130`, not `killed:SIGINT`.
+  - The program owns its folder, so what stands in it after the run is the program's choice. The
+    scorer reads stdout and stderr from the files that it opened itself before the program started,
+    and does not open their names again. Any other file that a program leaves is opened with no link
+    followed and no waiting, and only if it is a plain file. The folder is removed with no link
+    followed, also when the program has taken the rights off a folder in it.
 - **Limits** (`prlimit`):
   - 4 GiB of address space;
   - 60 s of CPU (soft; the hard limit is 65 s);
@@ -278,7 +285,9 @@ the record cover the problems both passes ran.
 - **Committed:**
   - `manifests/measurements/<name>.json`, written by `report --record`. It holds no paths: the
     engine, build, base hash, snapshot tree, decode settings, code identity, sandbox limits and
-    probes, pass@1, statuses, timing, the determinism check and each task's status.
+    probes, pass@1, statuses, timing, the determinism check and each task's status. A pass gets a
+    summary only when it holds one score for each reply and no task twice; a scoring that was cut
+    short gets none.
   - a results document, `docs/codebench-results.md`.
 
 ## Commands

@@ -121,6 +121,51 @@ def test_assemble_full_keeps_the_preamble_and_body_completes_the_prompt():
     assert mode == "body" and body == TASK["prompt"] + "    return a + b\n"
 
 
+def test_defines_survives_code_too_deep_to_parse():
+    """A reply whose code the parser gives up on is read by the pattern, as one with a syntax error is.
+    The parser's RecursionError or MemoryError ended the whole scoring."""
+    for deep in ("a" + ".b" * 100000, "x = " + "-" * 100000 + "1", "1" + "+1" * 100000):
+        assert cb.defines("def add(a, b):\n    return a + b\n\n" + deep + "\n", "add")
+        assert not cb.defines("def adder(a, b):\n    return a + b\n\n" + deep + "\n", "add")
+
+
+FUTURE_REPLIES = [
+    "from __future__ import annotations\n\n\ndef add(a: int, b: int) -> int:\n    return helper(a) + b\n",
+    '"""The answer."""\nfrom __future__ import annotations\nfrom __future__ import (\n    division,\n)\n'
+    "import os\n\ndef add(a, b):\n    return helper(a) + b\n",
+    "# a comment first\n\nfrom __future__ import annotations; import os\n\ndef add(a, b):\n    return helper(a) + b\n",
+    # line ends and marks that str.splitlines() counts and the parser does not, and text that is longer in bytes
+    '"""a\x0cb \u2028 \u00e9"""\r\nfrom __future__ import annotations\r\n\r\ndef add(a, b):\r\n    return helper(a) + b\r\n',
+    '"""\u00e9\u00e9"""; from __future__ import annotations\rimport os\r\rdef add(a, b):\r    return helper(a) + b\r',
+]
+
+
+@pytest.mark.parametrize("code", FUTURE_REPLIES)
+def test_assemble_keeps_a_reply_s_future_imports_first(code):
+    """A reply that defines the entry point and begins with `from __future__ import` got the task's
+    imports put before that line. Python refuses it there, so a right answer counted as a failure."""
+    compile(code, "reply", "exec")                       # the reply alone is good Python
+    body, mode = cb.assemble(SPEC, TASK, code)
+    assert mode == "full"
+    scope: dict = {}
+    exec(compile(body, "solution.py", "exec"), scope)    # and so is the program made of it
+    assert scope["add"](1, 2) == 3 and scope["math"] and body.count("def helper") == 1
+    assert body.count("from __future__ import") == code.count("from __future__ import")
+    assert "annotations" in scope                        # the reply's future imports hold for the program
+
+
+def test_assemble_changes_no_other_program():
+    """Every reply without a leading future import gives the text that it gave before."""
+    for code in ("def add(a, b):\n    return helper(a) + b\n",
+                 "import os\nfrom __future__ import annotations\n\ndef add(a, b):\n    return a + b\n",  # not first: as it is
+                 "x = 'from __future__ import annotations'\n\ndef add(a, b):\n    return a + b\n",
+                 "from .__future__ import annotations\n\ndef add(a, b):\n    return a + b\n",   # a module of that name
+                 "def add(a, b):\n    return (\n"):
+        assert cb.assemble(SPEC, TASK, code) == (TASK["prompt"][:TASK["prompt"].index("def add")] + code, "full")
+    bare = {**TASK, "prompt": 'def add(a, b):\n    """Add."""\n'}
+    assert cb.assemble(SPEC, bare, FUTURE_REPLIES[0]) == (FUTURE_REPLIES[0], "full")   # no preamble: nothing to move
+
+
 # ------------------------------------------------------------------ CB-CALL on a stub server
 class StubServer:
     def __init__(self, tmp: Path, content="```python\ndef add(a, b):\n    return a + b\n```", stop="eos",
@@ -298,7 +343,8 @@ def test_status_of_reads_the_sentinel_and_signals():
     assert sb.status_of(3, "CBnonce:fail\n", n, False) == "fail"
     assert sb.status_of(4, "CBnonce:error:KeyError\n", n, False) == "error:KeyError"
     assert sb.status_of(-9, "", n, True) == "timeout"
-    assert sb.status_of(128 + 24, "", n, False) == "killed:SIGXCPU"
+    assert sb.status_of(-24, "", n, False) == "killed:SIGXCPU"
+    assert sb.status_of(128 + 24, "", n, False) == "exit:152"  # a status that the program chose is no signal
     assert sb.status_of(9, "", n, False) == "exit:9"  # a program's own status 9; a refusal is the sandbox's word
     assert sb.status_of(1, "OTHER:pass\n", n, False) == "exit:1"  # a sentinel without the nonce counts for nothing
 
@@ -619,6 +665,107 @@ def test_a_program_that_ends_with_the_refusal_s_code_is_no_refusal(box):
 
 
 @needs_sandbox
+def test_an_exit_status_and_an_end_by_a_signal_are_told_apart(box):
+    """The sandbox's first process said 128 + the signal's number for both, so a program that ended
+    itself with status 130 or 137 read as one that a signal ended."""
+    assert ran(box, "import os\nos._exit(130)")["status"] == "exit:130"
+    assert ran(box, "import os\nos._exit(137)")["status"] == "exit:137"
+    by_signal = "import os, signal\nsignal.signal(signal.SIGINT, signal.SIG_DFL)\nos.kill(os.getpid(), signal.SIGINT)"
+    res = ran(box, by_signal)
+    assert (res["status"], res["returncode"]) == ("killed:SIGINT", -2)
+    assert ran(box, "import os, signal\nos.kill(os.getpid(), signal.SIGKILL)")["status"] == "killed:SIGKILL"
+
+
+def within(seconds: float, call):
+    """CALL's result, or a failure when it does not return: a host that waits on a program's pipe waits for ever."""
+    got: dict = {}
+
+    def go():
+        try:
+            got["result"] = call()
+        except BaseException as e:  # noqa: BLE001
+            got["raised"] = e
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    t.join(seconds)
+    assert not t.is_alive(), f"no return within {seconds} s"
+    if "raised" in got:
+        raise got["raised"]
+    return got["result"]
+
+
+SWAPS = {
+    "a link": "os.symlink(up + '/host-only.txt', '{name}')",
+    "a pipe": "os.mkfifo('{name}')",
+    "a folder": "os.mkdir('{name}')",
+    "a socket": "import socket\nsocket.socket(socket.AF_UNIX).bind('{name}')",
+    "another file": "open('{name}', 'w').write('not the stream\\n')",
+}
+
+
+@needs_sandbox
+@pytest.mark.parametrize("kind", sorted(SWAPS))
+def test_the_streams_are_read_from_the_files_that_the_host_opened(box, kind):
+    """A program can take its stdout or stderr file away and put something else under the name. The
+    host opened the name again after the run: it followed a link to a file outside the sandbox and
+    returned that file's text, it waited for ever on a pipe, and a folder or a socket ended the scoring."""
+    (box / "host-only.txt").write_text("HOST-ONLY-MARK\n", encoding="utf-8")
+    body = ("import os, sys\nup = os.path.dirname(os.getcwd())\n"
+            "sys.stderr.write('written before\\n')\nsys.stderr.flush()\n"
+            + "".join(f"os.unlink('{name}')\n" + SWAPS[kind].format(name=name) + "\n" for name in ("stdout", "stderr")))
+    res = within(60, lambda: ran(box, body))
+    assert res["stderr_tail"] == "written before\n" and "HOST-ONLY-MARK" not in json.dumps(res)
+    assert res["status"] == "pass"                       # the sentinel went to the file that the host holds
+    assert sorted(p.name for p in box.iterdir()) == ["host-only.txt"]
+
+
+def test_a_file_that_a_program_left_is_opened_as_a_plain_file_or_not_at_all(tmp_path):
+    """The one way in which the host opens a name that the program could write: no link is followed,
+    there is no wait, and only a plain file is read, at most as far as asked."""
+    import os
+    (tmp_path / "outside.txt").write_text("HOST-ONLY-MARK\n", encoding="utf-8")
+    (tmp_path / "plain").write_bytes(b"0123456789")
+    os.symlink(tmp_path / "outside.txt", tmp_path / "link")
+    os.symlink(tmp_path / "plain", tmp_path / "link-inside")
+    os.symlink(tmp_path / "nowhere", tmp_path / "link-nowhere")
+    os.mkfifo(tmp_path / "pipe")
+    (tmp_path / "folder").mkdir()
+    assert sb.left_file(tmp_path / "plain", 100) == (b"0123456789", 10)
+    assert sb.left_file(tmp_path / "plain", 4) == (b"0123", 10)
+    for name in ("link", "link-inside", "link-nowhere", "pipe", "folder", "none"):
+        assert within(20, lambda: sb.left_file(tmp_path / name, 100)) is None, name
+
+
+@needs_sandbox
+@pytest.mark.parametrize("body", ["import os\nos.mkdir('d')\nopen('d/x', 'w').close()\nos.chmod('d', 0)",
+                                  "import os\nos.mkdir('d')\nos.mkdir('d/e')\nopen('d/e/x', 'w').close()\n"
+                                  "os.chmod('d/e', 0)\nos.chmod('d', 0)\nos.chmod('.', 0)"])
+def test_a_folder_that_a_program_closed_is_removed_all_the_same(box, body):
+    """A program can take its owner's rights off a folder. The host could not empty it then, and the
+    folder that stayed stopped the whole scoring."""
+    assert ran(box, body)["status"] == "pass" and list(box.iterdir()) == []
+
+
+@needs_sandbox
+def test_the_removal_of_a_program_s_folder_follows_no_link(box):
+    """What a link in the folder points at stays, and keeps its rights, when the folder goes."""
+    import os
+    kept = box.parent / f"kept-{box.name}"
+    (kept / "closed").mkdir(parents=True)
+    (kept / "f").write_text("x", encoding="utf-8")
+    os.chmod(kept / "closed", 0)
+    try:
+        body = (f"import os\nos.symlink({str(kept)!r}, 'k')\nos.symlink({str(kept / 'f')!r}, 'kf')\n"
+                f"os.mkdir('d')\nos.symlink({str(kept / 'closed')!r}, 'd/c')\nos.chmod('d', 0)")
+        assert ran(box, body)["status"] == "pass" and list(box.iterdir()) == []
+        assert (kept / "f").read_text(encoding="utf-8") == "x" and (kept / "closed").stat().st_mode & 0o777 == 0
+    finally:
+        os.chmod(kept / "closed", 0o700)
+        import shutil
+        shutil.rmtree(kept)
+
+
+@needs_sandbox
 def test_a_refusal_of_the_sandbox_stops_the_scoring():
     import shutil
     import tempfile
@@ -640,6 +787,7 @@ def test_a_sandbox_that_does_not_start_the_program_is_a_fault_and_no_result(box,
 
 def test_the_sandbox_s_word_is_one_whole_line_or_nothing():
     assert sb.sandbox_said(b"ended 0\n") == ("ended", "0") and sb.sandbox_said(b"ended 137\n") == ("ended", "137")
+    assert sb.sandbox_said(b"killed 9\n") == ("killed", "9") and sb.sandbox_said(b"killed x\n")[0] == ""
     assert sb.sandbox_said(b"refused the mounts are not the expected ones\n") == ("refused", "the mounts are not the expected ones")
     for bad in (b"", b"ended 0", b"ended\n", b"ended x\n", b"ended 0\nended 0\n", b"refused a\nended 0\n", b"pass\n"):
         assert sb.sandbox_said(bad)[0] == "", bad
@@ -818,6 +966,28 @@ def test_report_pass_at_1_and_determinism(tmp_path):
     assert rep["passes"][0]["decode_tok_s"] == 20.0
     assert rep["determinism"]["identical_replies"] == 1 and rep["determinism"]["status_changes"] == ["A/1"]
     assert rep["per_task"] == {"A/0": ["pass", "pass"], "A/1": ["fail", "pass"]}
+
+
+def test_a_pass_whose_scores_are_not_one_for_each_reply_has_no_summary(tmp_path):
+    """A scoring that was cut short leaves a scores.jsonl of whole lines that ends early. The summary
+    took its length as the number of tasks, and the report gave a pass@1 of an unfinished pass."""
+    out = fake_run(tmp_path, {1: {"A/0": "pass", "A/1": "fail", "A/2": "pass"}})
+    scores = out / "pass-1" / "scores.jsonl"
+    whole = scores.read_text(encoding="utf-8").splitlines(keepends=True)
+    assert cb.report(CFG, out)["passes"][0]["tasks"] == 3
+    for what, lines in (("cut short", whole[:2]), ("a task twice", [*whole[:2], whole[1]]), ("a task twice", [*whole, whole[0]]),
+                        ("another task", [*whole[:2], whole[2].replace("A/2", "A/9")]), ("no score", [])):
+        scores.write_text("".join(lines), encoding="utf-8")
+        with pytest.raises(cb.BenchError, match="CB-REPORT: pass 1"):
+            cb.report(CFG, out)
+        with pytest.raises(cb.BenchError, match="CB-REPORT: pass 1"):
+            cb.pass_summary(CFG, out, 1)
+    scores.write_text("".join(whole), encoding="utf-8")
+    replies = out / "pass-1" / "replies.jsonl"
+    replies.write_text(replies.read_text(encoding="utf-8") + replies.read_text(encoding="utf-8").splitlines(keepends=True)[0],
+                       encoding="utf-8")
+    with pytest.raises(cb.BenchError, match="CB-REPORT: pass 1"):  # a reply twice
+        cb.pass_summary(CFG, out, 1)
 
 
 def test_record_carries_no_paths(tmp_path):

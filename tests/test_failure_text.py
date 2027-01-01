@@ -3,6 +3,7 @@ and call, and how it bounds a stream. No sandbox and no GPU."""
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -58,8 +59,71 @@ def test_bounded_keeps_both_ends_and_counts_the_cut():
 def test_read_stream_matches_bounded(tmp_path):
     data = bytes(range(256)) * 200
     (tmp_path / "s").write_bytes(data)
-    assert ft.stream_record(ft.read_stream(tmp_path / "s"), []) == ft.bounded(data)
-    assert ft.read_stream(tmp_path / "none") == b""
+    (tmp_path / "small").write_bytes(b"abc")
+    with open(tmp_path / "s", "rb") as big, open(tmp_path / "small", "rb") as small:
+        assert ft.stream_record(ft.read_stream(big), []) == ft.bounded(data)
+        assert ft.read_stream(small) == b"abc"
+
+
+def held_streams(work: Path, note) -> dict:
+    """What tail() keeps of a folder in which the program left NOTE (a function that makes it) as its traceback file."""
+    import threading
+    (work / "stdout").write_bytes(b"out\n")
+    (work / "stderr").write_bytes(b"err\n")
+    note(work / ft.NOTE)
+    got: dict = {}
+
+    def go():
+        ft.STASH.pop(threading.get_ident(), None)
+        with open(work / "stdout", "rb") as out, open(work / "stderr", "rb") as err:
+            got["tails"] = (ft.tail(out), ft.tail(err))
+        got["box"] = ft.STASH.pop(threading.get_ident())
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    t.join(20)
+    assert not t.is_alive(), "the host waits on what the program left"
+    return got
+
+
+def test_the_traceback_file_is_read_as_a_plain_file_or_not_at_all(tmp_path):
+    """The program writes the traceback file, so it can put a link or a pipe under that name. The host
+    followed the link and copied a file from outside the sandbox into its record, and waited for ever on
+    the pipe."""
+    import os
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text('{"where": "runner", "traceback": "HOST-ONLY-MARK"}\n', encoding="utf-8")
+    makers = {"plain": lambda p: p.write_text('{"where": "runner", "traceback": "its own"}\n', encoding="utf-8"),
+              "link": lambda p: os.symlink(outside, p), "pipe": os.mkfifo, "folder": os.mkdir, "none": lambda p: None}
+    for name, make in makers.items():
+        work = tmp_path / name
+        work.mkdir()
+        got = held_streams(work, make)
+        assert got["tails"] == ("out\n", "err\n") and got["box"]["stdout"] == b"out\n" and got["box"]["stderr"] == b"err\n"
+        if name == "plain":
+            assert got["box"]["note"] == b'{"where": "runner", "traceback": "its own"}\n' and got["box"]["note_bytes"] == 44
+        else:
+            assert "note" not in got["box"] and "note_bytes" not in got["box"], name
+
+
+def test_a_line_of_the_traceback_file_that_is_not_of_the_form_is_counted_and_ends_nothing(monkeypatch):
+    """The program writes the file. A line such as {"traceback": null} is good JSON, and the run ended
+    on it with an AttributeError, and all the scoring with it."""
+    import threading
+    good = [{"where": "runner", "traceback": "Traceback one"},
+            {"where": "test", "kind": "failure", "test": "t.T.test_a", "traceback": "Traceback two"}]
+    bad = ['{"traceback": null}', '{"where": "runner"}', '{"where": "runner", "traceback": 3}', "[1, 2]", '"text"', "7", "null",
+           '{"where": "elsewhere", "traceback": "x"}', '{"where": "test", "kind": {"a": 1}, "traceback": "x"}',
+           '{"where": "runner", "traceback": "x", "bytes": "a key of the record"}', "not json", "[" * 100000]
+    lines = [json.dumps(good[0]), *bad, json.dumps(good[1])]
+
+    def stub(*a):
+        ft.STASH[threading.get_ident()] = {"note": "\n".join(lines).encode(), "note_bytes": 1}
+        return {"status": "fail"}
+    monkeypatch.setattr(ft, "ORIG_RUN", stub)
+    rec = ft.run({"solution.py": "x"}, {}, "python", Path("."), "N")["_ft"]
+    assert [(n["where"], n["text"]) for n in rec["tracebacks"]] == [("runner", "Traceback one"), ("test", "Traceback two")]
+    assert rec["tracebacks"][1]["kind"] == "failure" and rec["tracebacks"][1]["test"] == "t.T.test_a"
+    assert rec["traceback_lines_unread"] == len(bad)
 
 
 def test_program_keeps_the_scorers_files_and_gives_the_line_the_test_begins_at():

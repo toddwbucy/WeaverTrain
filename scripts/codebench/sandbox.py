@@ -16,6 +16,12 @@ visible GPU. stdin is empty for the code under test; stdout and stderr go to fil
 (capped by the file-size limit) and only their tails are kept. A program past the wall-clock cap is
 killed with its whole process group. The folder is deleted afterwards.
 
+The program owns its folder, and what stands in it after the run is the program's choice: a link, a
+pipe, a folder without rights, or another file under the name of a stream. So the host reads the two
+streams from the files that it opened itself before the program started, and never opens their
+names again. One function, left_file(), opens a name that the program could write: it follows no
+link, does not wait, and takes a plain file alone. The folder is removed without a link followed.
+
 The folder holds two files. solution.py is the program under test: the code, then the test.
 program.py is the runner. It executes solution.py as a module named __cb_solution__, never as
 __main__, so a solution's own `if __name__ == "__main__":` block does not run. Then it executes
@@ -27,8 +33,9 @@ Two things come from outside the program's reach. The nonce stands in no file, a
 variable of the environment: the runner reads it from stdin before the code under test runs, and
 then puts /dev/null in stdin's place. And how the run ended is the word of the sandbox's first
 process, on a file of its own that the program never holds (sandbox_init.py): "refused", or the
-exit status. A program that ends with status 9 by itself is therefore exit:9, and no word at all
-is a fault of the sandbox, which stops the scoring.
+exit status, or the signal that ended the program. A program that ends with status 9 by itself is
+therefore exit:9, one that ends itself with status 130 is exit:130 and not an end by SIGINT, and no
+word at all is a fault of the sandbox, which stops the scoring.
 
 The interpreter runs with -s and not with -I. -I makes it ignore PYTHONHASHSEED, so every run had
 its own hash seed, and a test whose result depends on the order of a set passed or failed by
@@ -47,6 +54,7 @@ import functools
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -148,25 +156,72 @@ def environment(work: Path, extra: dict | None = None) -> dict:
             "MKL_NUM_THREADS": "1", "CUDA_VISIBLE_DEVICES": ""}
 
 
-def tail(path: Path) -> str:
-    if not path.exists():
-        return ""
-    with open(path, "rb") as f:
-        f.seek(max(0, path.stat().st_size - TAIL))
-        return f.read().decode("utf-8", errors="replace")
+def tail(held) -> str:
+    """The last TAIL bytes of a stream. HELD is the file as the host opened it before the program
+    started. The program may have put something else under the stream's name since."""
+    size = os.fstat(held.fileno()).st_size
+    return os.pread(held.fileno(), TAIL, max(0, size - TAIL)).decode("utf-8", errors="replace")
+
+
+def left_file(path: Path, most: int) -> tuple[bytes, int] | None:
+    """A file that the program left in its folder: its first MOST bytes and its size. None when
+    nothing is there, or what is there is no plain file.
+
+    The program chose what stands under the name. So the name is opened once, with no link followed
+    (a link leads to a file of the host) and with no waiting (the open of a pipe with no writer
+    never returns), and every question after that goes to the open file."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        return os.pread(fd, most, 0), info.st_size
+    finally:
+        os.close(fd)
+
+
+def own_again(folder: str) -> None:
+    """The owner's rights back on FOLDER, and never on what a link names: where the system cannot
+    change a mode without following a link, the mode stays."""
+    try:
+        os.chmod(folder, 0o700, follow_symlinks=False)
+    except (OSError, NotImplementedError):
+        pass
+
+
+def remove(work: Path) -> None:
+    """Delete the program's folder. rmtree follows no link. A folder from which the program took its
+    owner's rights cannot be listed, so on a first failure each real folder gets them back, parents
+    first, and the removal runs once more."""
+    shutil.rmtree(work, ignore_errors=True)
+    if not os.path.lexists(work):
+        return
+    own_again(str(work))
+    for here, folders, _ in os.walk(work):          # top down, and into no link
+        for name in folders:
+            if not os.path.islink(os.path.join(here, name)):
+                own_again(os.path.join(here, name))
+    shutil.rmtree(work, ignore_errors=True)
+    if os.path.lexists(work):
+        raise SandboxError(f"CB-SANDBOX: the folder {work} was not removed")
 
 
 def sandbox_said(said: bytes) -> tuple[str, str]:
-    """The one line of the sandbox's first process: ("refused", why), ("ended", status), or ("", the text)."""
+    """The one line of the sandbox's first process: ("refused", why), ("ended", status), ("killed",
+    signal number), or ("", the text)."""
     text = said.decode("utf-8", errors="replace")
     kind, _, rest = text.rstrip("\n").partition(" ")
-    if text.endswith("\n") and text.count("\n") == 1 and (kind == "refused" or (kind == "ended" and rest.isdigit())):
+    if text.endswith("\n") and text.count("\n") == 1 and (kind == "refused" or (kind in ("ended", "killed") and rest.isdigit())):
         return kind, rest
     return "", text
 
 
 def status_of(rc: int | None, out: str, nonce: str, timed_out: bool) -> str:
-    """pass, fail, error:<type>, timeout, killed:<signal>, or exit:<code>. RC is the program's own end."""
+    """pass, fail, error:<type>, timeout, killed:<signal>, or exit:<code>. RC is the program's own
+    end: its exit status, or minus the number of the signal that ended it."""
     if timed_out:
         return "timeout"
     lines = [ln for ln in out.splitlines() if ln.startswith(nonce + ":")]
@@ -176,9 +231,7 @@ def status_of(rc: int | None, out: str, nonce: str, timed_out: bool) -> str:
             return "pass" if rc == 0 else f"exit:{rc}"
         return word
     if rc is not None and rc < 0:
-        return f"killed:{signal.Signals(-rc).name}"
-    if rc is not None and rc > 128 and rc - 128 in signal.Signals._value2member_map_:
-        return f"killed:{signal.Signals(rc - 128).name}"
+        return f"killed:{signal.Signals(-rc).name}" if -rc in signal.Signals._value2member_map_ else f"killed:{-rc}"
     return f"exit:{rc}"
 
 
@@ -195,7 +248,10 @@ def run(program: dict[str, str], limits: dict, python: str, root: Path, nonce: s
         timed_out = False
         heard, word = os.pipe()
         try:
-            with open(work / "stdout", "wb") as so, open(work / "stderr", "wb") as se:
+            # Each stream is opened twice before the program starts: once for the program to write,
+            # once for the host to read afterwards.
+            with open(work / "stdout", "wb") as so, open(work / "stderr", "wb") as se, \
+                    open(work / "stdout", "rb") as held_out, open(work / "stderr", "rb") as held_err:
                 proc = subprocess.Popen(command(limits, python, work, word), env=environment(work, extra_env),
                                         stdin=subprocess.PIPE, stdout=so, stderr=se, start_new_session=True, pass_fds=(word,))
                 os.close(word)
@@ -211,32 +267,30 @@ def run(program: dict[str, str], limits: dict, python: str, root: Path, nonce: s
                     timed_out = True
                     os.killpg(proc.pid, signal.SIGKILL)
                     rc = proc.wait()
-            os.set_blocking(heard, False)
-            try:
-                said = os.read(heard, 4096)
-            except BlockingIOError:
-                said = b""
+                os.set_blocking(heard, False)
+                try:
+                    said = os.read(heard, 4096)
+                except BlockingIOError:
+                    said = b""
+                seconds = round(time.time() - t0, 3)
+                out, err = tail(held_out), tail(held_err)
         finally:
             for fd in (heard, word):
                 if fd is not None:
                     os.close(fd)
-        seconds = round(time.time() - t0, 3)
-        out, err = tail(work / "stdout"), tail(work / "stderr")
         if not timed_out:
             kind, rest = sandbox_said(said)
             if kind == "refused":
                 raise SandboxError(f"CB-SANDBOX refused to run: {rest[-300:]}")
-            if kind != "ended":
+            if kind not in ("ended", "killed"):
                 raise SandboxError(f"CB-SANDBOX did not start the program, or did not say how it ended (status {rc}): "
                                    f"{(rest or err).strip()[-300:]}")
-            rc = int(rest)
+            rc = int(rest) if kind == "ended" else -int(rest)
         status = status_of(rc, out, nonce, timed_out)
         return {"status": status, "returncode": rc, "seconds": seconds,
                 "stdout_tail": out.replace(nonce, "<nonce>"), "stderr_tail": err}
     finally:
-        shutil.rmtree(work, ignore_errors=True)
-        if work.exists():
-            raise SandboxError(f"CB-SANDBOX: the folder {work} was not removed")
+        remove(work)
 
 
 def program_text(body: str, test: str, call: str, nonce: str) -> dict[str, str]:

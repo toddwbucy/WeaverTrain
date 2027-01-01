@@ -431,6 +431,15 @@ def sample(tasks: list[dict], n: int) -> list[dict]:
     return [tasks[i * len(tasks) // n] for i in range(n)]
 
 
+def trial(tasks: list[dict], n: int | None) -> tuple[list[dict], dict | None]:
+    """--sample N: (the N problems, the pass's record of them). Without --sample: (every problem,
+    None). N is asked of sample() whenever it was given, so 0 is refused and does not read as not given."""
+    if n is None:
+        return tasks, None
+    picked = sample(tasks, n)
+    return picked, {"sample": n, "task_ids": [t["task_id"] for t in picked]}
+
+
 def slowed(at_ready: dict | None, end_us: int | None) -> float | None:
     """Seconds of the driver's thermal slowdown between a segment's start and a later reading."""
     start = (at_ready or {}).get("thermal_slow_us")
@@ -708,10 +717,7 @@ def main(argv=None) -> int:
         base, facts = base_model(cfg)
         update_run(out, thinking=a.thinking, engine=cfg["engine"], base=facts,
                    loops=run.get("loops") or {"asked": a.loops})
-        todo, subset = cb.split_excluded(spec, tasks)[0], None
-        if a.sample:
-            todo = sample(todo, a.sample)
-            subset = {"sample": a.sample, "task_ids": [t["task_id"] for t in todo]}
+        todo, subset = trial(cb.split_excluded(spec, tasks)[0], a.sample)
         bus = a.bus or "cpu"
         identity = None if a.cpu_check else cb.card_identity([bus])[bus]
         power = None if a.cpu_check else card_power(bus)

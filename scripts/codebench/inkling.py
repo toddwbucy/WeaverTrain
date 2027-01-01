@@ -284,10 +284,7 @@ def main(argv=None) -> int:
         base, facts = base_model(cfg)
         dory.update_run(out, thinking=a.thinking, engine=cfg["engine"], base=facts,
                         loops=run.get("loops") or {"asked": cfg["loops"]["asked"]})
-        todo, subset = cb.split_excluded(spec, tasks)[0], None
-        if a.sample:
-            todo = dory.sample(todo, a.sample)
-            subset = {"sample": a.sample, "task_ids": [t["task_id"] for t in todo]}
+        todo, subset = dory.trial(cb.split_excluded(spec, tasks)[0], a.sample)
         identity, power = cb.card_identity([a.bus])[a.bus], dory.card_power(a.bus)
         stop = threading.Event()
         for sig in (signal.SIGTERM, signal.SIGINT):

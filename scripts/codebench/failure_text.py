@@ -12,7 +12,10 @@ solution.py. Two things differ from the scoring run, and only these:
      assert.
 
 stdout and stderr are not written to, so the status is read as in the scoring run. This script
-reads the whole of both streams and the traceback file before the folder is deleted.
+reads the whole of both streams and the traceback file before the folder is deleted. The streams
+are read from the files that the sandbox holds open. The program writes the traceback file, so it
+is opened by the sandbox's one function for a name that the program controls (no link followed, no
+waiting, a plain file alone), and a line of it that is not of the form is counted and not used.
 
 Each record of a task that ran also carries test_first_line: the line of solution.py, counted
 from 1 as a traceback counts it, at which the test's text begins. solution.py is the code under
@@ -98,17 +101,14 @@ def bounded(data: bytes) -> dict:
     return {"bytes": len(data), "cut_bytes": len(data) - KEEP, "head": text(data[:KEEP // 2]), "tail": text(data[-KEEP // 2:])}
 
 
-def read_stream(path: Path) -> bytes | dict:
-    """The whole stream if it is small, else its two ends, read without loading the middle."""
-    if not path.exists():
-        return b""
-    size = path.stat().st_size
-    with open(path, "rb") as f:
-        if size <= KEEP:
-            return f.read()
-        head = f.read(KEEP // 2)
-        f.seek(size - KEEP // 2)
-        return {"bytes": size, "head": head, "tail": f.read()}
+def read_stream(held) -> bytes | dict:
+    """The whole stream if it is small, else its two ends, read without loading the middle. HELD is
+    the stream's file as the sandbox opened it before the program started."""
+    fd = held.fileno()
+    size = os.fstat(fd).st_size
+    if size <= KEEP:
+        return os.pread(fd, KEEP, 0)
+    return {"bytes": size, "head": os.pread(fd, KEEP // 2, 0), "tail": os.pread(fd, KEEP // 2, size - KEEP // 2)}
 
 
 STASH: dict[int, dict] = {}
@@ -131,22 +131,37 @@ def program_text(body: str, test: str, call: str, nonce: str) -> Program:
     return program
 
 
-def tail(path: Path) -> str:
+def tail(held) -> str:
     """The scorer's tail, unchanged in what it returns. Beside it, keep the stream and the note."""
+    path = Path(held.name)
     box = STASH.setdefault(threading.get_ident(), {})
-    box[path.name] = read_stream(path)
+    box[path.name] = read_stream(held)
     box["work"] = str(path.parent)
-    note = path.parent / NOTE
-    if path.name == "stderr" and note.exists():
-        with open(note, "rb") as f:
-            box["note"], box["note_bytes"] = f.read(NOTE_MAX), note.stat().st_size
-    return ORIG_TAIL(path)
+    note = sb.left_file(path.parent / NOTE, NOTE_MAX) if path.name == "stderr" else None
+    if note is not None:
+        box["note"], box["note_bytes"] = note
+    return ORIG_TAIL(held)
 
 
 def clean(text: str, swaps: list[tuple[str, str]]) -> str:
     for old, new in swaps:
         text = text.replace(old, new)
     return text
+
+
+NOTE_FORM = {"runner": {"where", "traceback"}, "test": {"where", "kind", "test", "traceback"}}
+
+
+def note_of(line: str) -> dict | None:
+    """One line of the traceback file as the runner or the call wrote it: an object with these keys
+    and a text under each. The program under test can write the file too, so any other line is None."""
+    try:
+        n = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(n, dict) or not all(isinstance(v, str) for v in n.values()):
+        return None
+    return n if set(n) == NOTE_FORM.get(n.get("where")) else None
 
 
 def stream_record(raw: bytes | dict, swaps) -> dict:
@@ -166,12 +181,11 @@ def run(program, limits, python, root, nonce, name="task", extra_env=None) -> di
     swaps = sorted([(box.get("work", "\0"), "WORK"), (nonce, "<nonce>"), *PREFIXES], key=lambda s: -len(s[0]))
     notes, bad = [], 0
     for line in box.get("note", b"").decode("utf-8", errors="replace").splitlines():
-        try:
-            n = json.loads(line)
-        except ValueError:
+        n = note_of(line)
+        if n is None:
             bad += 1
             continue
-        tb = bounded(n.pop("traceback", "").encode("utf-8", errors="replace"))
+        tb = bounded(n.pop("traceback").encode("utf-8", errors="replace"))
         notes.append({**n, **{k: clean(v, swaps) if isinstance(v, str) else v for k, v in tb.items()}})
     line = getattr(program, "test_first_line", None)
     res["_ft"] = {**({"test_first_line": line} if line is not None else {}),

@@ -23,10 +23,12 @@ and the device files is read-only; the root holds the expected names and no othe
 fails in every other mount point, in /, /usr, /etc and WORKDIR's parent; a write in WORKDIR works.
 Any miss exits 9 (SANDBOX_REFUSED) and runs nothing.
 
-What this process did, it says on the open file --word FD, in one line: "refused WHY", or "ended N"
-with CMD's exit status (128 + the number of a signal that ended it). CMD never holds that file: it
-is closed before CMD starts, and CMD runs without the capabilities that it would need to reach into
-this process. So the starter knows a refusal from an exit status 9 that a program chose itself.
+What this process did, it says on the open file --word FD, in one line: "refused WHY", "ended N"
+with CMD's exit status, or "killed N" with the number of the signal that ended CMD. CMD never holds
+that file: it is closed before CMD starts, and CMD runs without the capabilities that it would need
+to reach into this process. So the starter knows a refusal from an exit status 9 that a program chose
+itself, and an end by a signal from an exit status of 128 + that signal's number. This process's own
+exit status cannot say it: it is 128 + the number for an end by a signal.
 
 Standard library only: it runs under the system python, before any program code.
 """
@@ -314,7 +316,7 @@ def main(argv: list[str]) -> None:
     os.chdir(work)
     # This process is PID 1 of the namespace, and the kernel drops default-action signals sent to
     # a namespace's init (SIGXCPU from the CPU limit among them). So CMD runs as a child, and a
-    # signal that ends it comes back as exit status 128 + its number.
+    # signal that ends it is said by its number on the word's file.
     pid = os.fork()
     if pid == 0:
         try:
@@ -329,9 +331,11 @@ def main(argv: list[str]) -> None:
             break
         except InterruptedError:
             continue
-    code = 128 + os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
-    say(f"ended {code}")
-    sys.exit(code)
+    if os.WIFSIGNALED(status):
+        say(f"killed {os.WTERMSIG(status)}")
+        sys.exit(128 + os.WTERMSIG(status))
+    say(f"ended {os.WEXITSTATUS(status)}")
+    sys.exit(os.WEXITSTATUS(status))
 
 
 if __name__ == "__main__":

@@ -196,11 +196,17 @@ FENCE = re.compile(r"```([^\n`]*)\n(.*?)```", re.S)
 OPEN_FENCE = re.compile(r"```([^\n`]*)\n(.*)\Z", re.S)
 
 
+# What the parser raises on text that it cannot read: a syntax error, a null byte (ValueError before
+# Python 3.12), or an expression nested too deep for it (RecursionError, MemoryError).
+UNPARSED = (SyntaxError, ValueError, RecursionError, MemoryError)
+
+
 def defines(code: str, entry_point: str) -> bool:
-    """CODE defines ENTRY_POINT at its top level."""
+    """CODE defines ENTRY_POINT at its top level. Code that the parser cannot read is searched by a
+    pattern. It is a reply's text, so no such text may end the scoring."""
     try:
         tree = ast.parse(code)
-    except SyntaxError:
+    except UNPARSED:
         return re.search(rf"^(async\s+)?def\s+{re.escape(entry_point)}\s*\(", code, re.M) is not None
     return any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == entry_point for n in tree.body)
 
@@ -231,15 +237,52 @@ def extract_code(reply: str, entry_point: str) -> tuple[str, str]:
     return reply, "whole-reply"
 
 
+def future_first(code: str) -> tuple[str, str]:
+    """(CODE's leading `from __future__ import` statements, CODE without them). Python takes these
+    statements only at the start of a file, after a docstring at most, so text that goes before
+    CODE must go after them. ("", CODE) when CODE does not begin with one."""
+    try:
+        body = ast.parse(code).body
+    except UNPARSED:
+        return "", code
+    first = 1 if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+        and isinstance(body[0].value.value, str) else 0
+    def is_future(node) -> bool:
+        return isinstance(node, ast.ImportFrom) and node.module == "__future__" and node.level == 0
+    last = first
+    while last < len(body) and is_future(body[last]):
+        last += 1
+    if last == first:
+        return "", code
+    # The parser's lines end at \n, \r\n or \r and nowhere else; str.splitlines() ends them at more marks.
+    lines = re.split(r"(?<=\n)|(?<=\r)(?!\n)", code)
+
+    def at(line: int, column: int) -> int:  # the parser counts lines from 1 and columns in UTF-8 bytes
+        return sum(len(ln) for ln in lines[:line - 1]) + len(lines[line - 1].encode("utf-8")[:column].decode("utf-8"))
+    start = at(body[first].lineno, body[first].col_offset)
+    end = at(body[last - 1].end_lineno, body[last - 1].end_col_offset)
+    future = code[start:end] + "\n"
+    try:  # what is moved is these statements and nothing else, or nothing is moved
+        moved = ast.parse(future).body
+    except UNPARSED:
+        return "", code
+    if len(moved) != last - first or not all(is_future(node) for node in moved):
+        return "", code
+    rest = re.sub(r"\A[ \t]*;?[ \t]*", "", code[end:])  # a statement after a semicolon on the same line stays
+    return future, code[:start] + rest
+
+
 def assemble(spec: dict, task: dict, code: str) -> tuple[str, str]:
     """CB-ASSEMBLE: the program body. "full": the reply defines the entry point, so the body is the
     prompt's preamble (its text before the entry point's def: imports and given helpers) and the
-    code. "body": it does not, so the code completes the prompt."""
+    code. "body": it does not, so the code completes the prompt. A reply's leading future imports
+    stay first in a "full" body: after the preamble, Python refuses them."""
     prompt, ep = task[spec["prompt_field"]], task[spec["entry_point_field"]]
     if defines(code, ep):
         m = re.search(rf"^(async\s+)?def\s+{re.escape(ep)}\s*\(", prompt, re.M)
         preamble = prompt[:m.start()] if m else ""
-        return preamble + code, "full"
+        future, rest = future_first(code) if preamble else ("", code)
+        return future + preamble + rest, "full"
     return prompt + code, "body"
 
 
@@ -600,10 +643,17 @@ def sandbox_check(cfg: dict, python: str, root: Path, spec: dict | None = None) 
 
 # ------------------------------------------------------------------ CB-REPORT
 def pass_summary(cfg: dict, out: Path, k: int) -> dict:
+    """The figures of one scored pass. A pass has one score for each reply and no task twice. A scoring
+    that was cut short leaves whole lines and fewer of them, and such a pass gets no summary."""
     p = out / f"pass-{k}"
     meta = json.loads((p / "pass.json").read_text(encoding="utf-8"))
     scores = read_jsonl(p / "scores.jsonl")
-    replies = {r["task_id"]: r for r in read_jsonl(p / "replies.jsonl")}
+    reply_rows = read_jsonl(p / "replies.jsonl")
+    replies = {r["task_id"]: r for r in reply_rows}
+    scored = [r["task_id"] for r in scores]
+    require(len(replies) == len(reply_rows) and len(set(scored)) == len(scored) and set(scored) == set(replies),
+            f"CB-REPORT: pass {k} does not hold one score for each reply: {len(reply_rows)} replies, {len(scored)} scores, "
+            f"{len(set(scored) ^ set(replies))} tasks in one file alone")
     n = len(scores)
     passed = sum(r["status"] == "pass" for r in scores)
     pred = sum(r.get("predicted_n") or 0 for r in replies.values())
