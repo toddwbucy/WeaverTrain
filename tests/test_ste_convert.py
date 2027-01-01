@@ -239,3 +239,59 @@ def test_no_continuation_after_a_quoted_heading_or_code_block():
         masked, codes = conv.mask(text)
         assert masked.endswith("]]\nI will investigate the failure."), (text, masked)
         assert conv.unmask(masked, codes) == text
+
+
+def conversion_record(tmp_path, monkeypatch, state, records):
+    """Run a conversion of no rows in a made-up repository and give back its run record. RECORDS are the serve
+    records that lie there before the run, as paths from TMP_PATH."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    repo = tmp_path / "repo"
+    (repo / "config").mkdir(parents=True)
+    (repo / "config" / "datasets.toml").write_text('[datasets.ds]\nlocal_dir = "ds"\n')
+    (tmp_path / "data" / "ds").mkdir(parents=True)
+    (tmp_path / "data" / "ds" / "rows.jsonl").write_text("{}\n")
+    prompt = tmp_path / "prompt.json"
+    prompt.write_text(json.dumps({"meta": {"limit_instruction": 1, "limit_description": 1}, "examples": []}))
+    for rel in records:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("{}\n")
+    monkeypatch.setattr(conv, "REPO", repo)
+    monkeypatch.setattr(conv.ste_check.Lexicon, "load", classmethod(lambda cls: None))
+    monkeypatch.setattr(conv.mf, "load_tree", lambda path: SimpleNamespace(files=[SimpleNamespace(path="rows.jsonl")], tree_hash="t"))
+    monkeypatch.setenv("WEAVER_TRAIN_DATA_STORE", str(tmp_path / "data"))
+    if state is None:
+        monkeypatch.delenv("WEAVER_TRAIN_STATE_DIR", raising=False)
+    else:
+        monkeypatch.setenv("WEAVER_TRAIN_STATE_DIR", state)
+    a = SimpleNamespace(prompt=str(prompt), dataset="ds", rehash=False, sample=0, seed=0, out=str(tmp_path / "out"),
+                        run_id="run", repairs=0, concurrency=4)
+    assert asyncio.run(conv.main_async(a)) == 0
+    return json.loads((tmp_path / "out" / "run" / "run.json").read_text())
+
+
+def test_the_serve_record_is_taken_from_the_state_folder_where_serve_py_writes_it(tmp_path, monkeypatch):
+    """vllm-serve/serve.py writes its record under $WEAVER_TRAIN_STATE_DIR/vllm. The conversion looked in the
+    repository's var/vllm alone, so with the state folder elsewhere its run record named an older server's record
+    that lay there, and not the server that it used."""
+    records = ["repo/var/vllm/serve-20261101T000000Z.json", "state/vllm/serve-20261201T000000Z.json"]
+    run = conversion_record(tmp_path, monkeypatch, str(tmp_path / "state"), records)
+    assert run["serve_record"] == "serve-20261201T000000Z.json"
+
+
+def test_the_serve_record_of_the_state_folder_is_found_when_the_repository_holds_none(tmp_path, monkeypatch):
+    run = conversion_record(tmp_path, monkeypatch, str(tmp_path / "state"), ["state/vllm/serve-20261201T000000Z.json"])
+    assert run["serve_record"] == "serve-20261201T000000Z.json"
+
+
+def test_a_state_folder_that_is_not_a_whole_path_is_read_from_the_repository_as_serve_py_does(tmp_path, monkeypatch):
+    records = ["repo/var/vllm/serve-20261101T000000Z.json", "repo/elsewhere/vllm/serve-20261201T000000Z.json"]
+    run = conversion_record(tmp_path, monkeypatch, "elsewhere", records)
+    assert run["serve_record"] == "serve-20261201T000000Z.json"
+
+
+def test_without_a_state_folder_the_serve_record_is_the_newest_of_the_repository(tmp_path, monkeypatch):
+    records = ["repo/var/vllm/serve-20261101T000000Z.json", "repo/var/vllm/serve-20261201T000000Z.json"]
+    assert conversion_record(tmp_path, monkeypatch, None, records)["serve_record"] == "serve-20261201T000000Z.json"
+    assert conversion_record(tmp_path / "none", monkeypatch, "", [])["serve_record"] is None
