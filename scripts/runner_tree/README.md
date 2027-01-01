@@ -26,7 +26,7 @@ scripts that load the installer. Run each with `-I`.
 ## Build
 
 ```sh
-RT_DL=<dl> RT_VENV=<venv> RT_LOCK=<lock> RT_OUT=<out> scripts/run_build.sh \
+RT_DL=<dl> RT_VENV=<venv> RT_LOCK=<lock> RT_OUT=<out> scripts/runner_tree/run_build.sh \
     --lock-sha256 <the lock's sha256> [--jobs N] [--scan-for <a box path> ...]
 ```
 
@@ -40,26 +40,26 @@ that rests on and how far it is proven.
 
 ```sh
 # The archive against an installed copy of the same interpreter (uv's, say).
-python3 -I scripts/compare_base.py <archive.tar.gz> <installed interpreter folder> <report.txt>
+python3 -I scripts/runner_tree/compare_base.py <archive.tar.gz> <installed interpreter folder> <report.txt>
 
 # A built tree against its manifest: nothing added, missing or changed.
-python3 -I scripts/verify_tree.py <out>/tree <out>/runner-tree.manifest
+python3 -I scripts/runner_tree/verify_tree.py <out>/tree <out>/runner-tree.manifest
 
 # WeaverAgent's own parse_manifest, judge_members and install, as a normal user.
-python3 -I scripts/check_install.py <installer> <out>/runner-tree.tar <out>/runner-tree.manifest <new prefix>
+python3 -I scripts/runner_tree/check_install.py <installer> <out>/runner-tree.tar <out>/runner-tree.manifest <new prefix>
 
 # Every file the installer's closure step refuses on this box. Changes the copy it is given.
 cp -a --reflink=auto <out>/tree <copy>
-python3 -I scripts/closure_refusals.py <installer> <copy> <refusals.json>
+python3 -I scripts/runner_tree/closure_refusals.py <installer> <copy> <refusals.json>
 
 # The installer's steps 1 to 4 alone: lay the tar file and compare it with the manifest.
-python3 -I scripts/lay_tree.py <installer> <out>/runner-tree.tar <out>/runner-tree.manifest <new folder>
+python3 -I scripts/runner_tree/lay_tree.py <installer> <out>/runner-tree.tar <out>/runner-tree.manifest <new folder>
 
 # ELF facts: counts, DT_NEEDED names in and out of the tree, the lowest glibc.
-python3 -I scripts/elf_facts.py <tree> <facts.json>
+python3 -I scripts/runner_tree/elf_facts.py <tree> <facts.json>
 
 # Import times with the tree read-only, to compare a build with --pyc no and one with.
-python3 -I scripts/measure_imports.py <tree> <new scratch folder>
+python3 -I scripts/runner_tree/measure_imports.py <tree> <new scratch folder>
 
 # The canonical solutions through WeaverTrain's scorer sandbox with the tree's
 # interpreter. From the WeaverTrain repository's root, .env loaded, in a memory-capped unit:
@@ -69,7 +69,7 @@ systemd-run --user --wait --pipe --collect -q -p MemoryMax=56G -p MemorySwapMax=
         --scratch <a new folder> --baseline <a run>/validate.jsonl --out <rows.jsonl>'
 
 # A tree without changing it: kinds, modes, ELF kinds, names, .pth files.
-python3 -I scripts/survey.py <folder>
+python3 -I scripts/runner_tree/survey.py <folder>
 ```
 
 ## The `.pyc` files
