@@ -779,6 +779,21 @@ def test_run_names_are_plain():
             cb.run_dir(bad)
 
 
+def test_the_record_names_the_context_that_the_server_ran_at(tmp_path):
+    """A pass keeps the config's server table, whose context is the thinking-off one. The record of a thinking-on
+    run said that number under `server`, while the server ran at the larger one (server_config)."""
+    out = fake_run(tmp_path, {1: {"T/0": "pass"}})
+    on = cb.with_thinking(CFG, True)
+    assert cb.server_config(on)["server"]["context"] == on["decode"]["context_thinking"] > on["server"]["context"]
+    meta = {**json.loads((out / "pass-1" / "pass.json").read_text()), "decode": on["decode"],
+            "thinking": cb.think_settings(on)}
+    rec = cb.record(cb.report(on, out), json.loads((out / "RUN.json").read_text()), [meta])
+    assert rec["server"]["context"] == rec["thinking"]["context"] == on["decode"]["context_thinking"]
+    off = json.loads((out / "pass-1" / "pass.json").read_text())
+    rec = cb.record(cb.report(CFG, out), json.loads((out / "RUN.json").read_text()), [off])
+    assert rec["server"]["context"] == rec["thinking"]["context"] == CFG["server"]["context"]
+
+
 def test_repeat_passes_turn_the_cards():
     assert cb.card_order(["bus-a", "bus-b"], 1) == ["bus-a", "bus-b"]
     assert cb.card_order(["bus-a", "bus-b"], 2) == ["bus-b", "bus-a"]
