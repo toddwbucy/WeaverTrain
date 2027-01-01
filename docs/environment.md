@@ -191,8 +191,8 @@ peft 0.21.2): "Module 'out_proj' is incompatible with Mamba-based models
 (model_type='nemotron_h'). Incompatible modules: {'conv1d', 'out_proj'}". PEFT raises
 this before attaching anything. The Mamba projection PEFT accepts is `in_proj`. With
 targets `q/k/v/o_proj, in_proj`, all 23 Mamba `in_proj` and all 6 of each attention
-projection are adapted. Whether a run that adapts `in_proj` only is the intended Mamba
-target set is part of the open targets decision.
+projection are adapted. That is the target set that was decided afterwards
+(`docs/decisions.md`): attention plus Mamba `in_proj`.
 
 **Granite's 32K LoRA step runs out of memory on GPU 0** (found 2026-10-31; seq 32768,
 targets `q/k/v/o_proj`, r=16, Unsloth gradient checkpointing, one AdamW step). The
