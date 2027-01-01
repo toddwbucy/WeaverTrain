@@ -418,13 +418,16 @@ def generate(cfg: dict, bench: str, out: Path, make_server, bus_list: list[str],
     with concurrent.futures.ThreadPoolExecutor(len(bus_list)) as ex:
         futs = [ex.submit(generate_shard, make_server, cfg, spec, part, bus, out, k, stop, (identity or {}).get(bus))
                 for k, (bus, part) in enumerate(zip(bus_list, shards(tasks, len(bus_list))))]
-        cards, errors = [], []
-        for fu in futs:
+        done, errors = {}, []
+        # As each card ends, not in card order: awaited in order, a failure of card 1 was not seen
+        # until card 0 had run its whole share.
+        for fu in concurrent.futures.as_completed(futs):
             try:
-                cards.append(fu.result())
+                done[futs.index(fu)] = fu.result()
             except BaseException as e:  # one card's failure stops the others at their next task
                 stop.set()
                 errors.append(f"{type(e).__name__}: {e}")
+        cards = [done[k] for k in sorted(done)]
     meta.update({"cards": cards, "ended_at": now(), "seconds": round(time.time() - t0, 1)})
     if errors:
         meta["errors"] = errors

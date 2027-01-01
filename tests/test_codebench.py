@@ -265,6 +265,31 @@ def test_generate_stops_when_a_card_fails(tmp_path):
     assert not (tmp_path / "pass-1" / "replies.jsonl").exists()
 
 
+def test_a_card_that_fails_stops_the_card_before_it_at_its_next_problem(tmp_path):
+    """The results were awaited in card order, so card 0 ran its whole share before card 1's failure was seen."""
+    import time
+
+    class Slow(StubServer):
+        def post(self, path, body):
+            if path == "/completion":
+                time.sleep(0.05)
+            return super().post(path, body)
+
+    servers = {}
+
+    def make(bus, log):
+        servers[bus] = Slow(tmp_path) if bus == "bus-a" else StubServer(tmp_path, fail_on="# 1\n")
+        return servers[bus]
+
+    with pytest.raises(cb.BenchError, match="a card failed"):
+        cb.generate(CFG, "humanevalplus", tmp_path / "pass-1", make, ["bus-a", "bus-b"], {}, tasks(40), {})
+    asked = lambda bus: sum(1 for path, _ in servers[bus].calls if path == "/completion")
+    assert asked("bus-b") == 1           # card 1 failed at its first problem
+    assert asked("bus-a") <= 3, asked("bus-a")  # card 0 has 20 problems and stops at its next one
+    failed = json.loads((tmp_path / "pass-1" / "pass.failed.json").read_text())
+    assert len(failed["errors"]) == 1 and [c["card"] for c in failed["cards"]] == [0]
+
+
 # ------------------------------------------------------------------ CB-SANDBOX
 def test_status_of_reads_the_sentinel_and_signals():
     n = "CBnonce"
