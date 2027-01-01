@@ -102,3 +102,11 @@ def test_the_text_searched_holds_every_string_of_the_example():
     row_ = {"uuid": "u", "repo": "r/x", "n": 7, "messages": [{"role": "user", "content": [{"text": "one\ntwo"}]}], "meta": {"k": None}}
     text = contamination.decoded_text(row_)
     assert all(part in text.split("\n") for part in ("u", "r/x", "7", "one", "two", "user", "content", "k"))
+
+
+def test_the_letter_of_an_escape_is_no_part_of_a_key(tmp_path):
+    """In the JSON text, a line break before "cme__widget-42" reads as the id ncme__widget-42, and a form feed
+    before 39 hex digits as a commit that begins with f. Neither key is in the example."""
+    tasks = [{**SWE_TASK, "instance_id": "ncme__widget-42", "base_commit": "f" + "0" * 39}]
+    out = contamination.match(tasks, read_back(tmp_path, {"id": "see\ncme__widget-42", "commit": "checkout \x0c" + "0" * 39}))
+    assert out["hits"] == []
