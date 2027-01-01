@@ -1,0 +1,47 @@
+# DORY (Todd, 2026-12-25): s121's benchmarks on a second model, NVIDIA's looped Dory 2.0 4B, on
+# bare llama.cpp, one copy per card and one loop level per copy (scripts/codebench/dory.py).
+#
+# This file is laid over config/codebench.toml and may name only what is below. Every other
+# setting is s121's and is read from that file: the snapshots and exclusions, the prompt, greedy
+# decoding and its budgets, the contexts, the server's flags, cache flags and seed, the sandbox.
+# Locations come from .env only: WEAVER_TRAIN_DORY_TOOLCHAIN (this engine's build, in a folder of
+# its own) and WEAVER_TRAIN_MODEL_STORE (the model file).
+
+# DORY-ENGINE: a label of its own. Never pooled with llama-cpp-gguf (Granite, the s80 build) or
+# with python-hf.
+engine = "llama-cpp-dory-gguf"
+build_caveat = "the model card's pinned fork of llama.cpp (stock llama.cpp cannot load this model), our CUDA build of it; the publisher's BF16 file, where Granite's rows are our Q8_0"
+
+[base]
+# DORY-BASE: the publisher's own BF16 GGUF (manifests/models/dory-2.0-4b-gguf.json), no adapter.
+model = "dory-2.0-4b-gguf"
+file = "NVIDIA-Nemotron-Labs-Dory2.0-4B-BF16.gguf"
+gguf_sha256 = "9cbc59e3100d768affe4372fb0cc5cbc2ed28c3e19529171aadd254f344ccd17"
+tree = "71ca1ac47c1287ffd6e1499d68d830fdbe8cccc7afa0687020ebe1d1af24ecb0"
+repo_id = "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF"
+revision = "a08b6fd522cfca5b2a5d63cb075073da944125c9"
+
+[server]
+# DORY-SERVER: github.com/shan18/llama.cpp, branch nemotron-academia, the commit the model card
+# pins. binary_sha256 is our build's: a rebuild is a new sum here.
+source = "https://github.com/shan18/llama.cpp"
+source_commit = "c7a2009584dce855eb7dece379010e89f1ceb521"
+build_dir = "build-dory-cuda"
+binary_sha256 = "d10840130e5f1b2a48b16083a3faed0b9ce679ec20166f4e6be86dcb5ec1e269"
+version = "version: 1.1.0-dev (build 12891, commit c7a200958)"
+build_info = "b12891-c7a200958"
+# Added after s121's flags. At this build the loader's lines (the device, the layer count) are
+# written at verbosity 4 only; the flag changes the log and nothing else.
+extra_flags = ["-lv", "4"]
+# The CPU build of the same commit, for a check with no card (generate --cpu-check). Never a result.
+cpu_build_dir = "build-dory-cpu"
+cpu_binary_sha256 = "8cedc0060f61732975f2cf8eb809c1b12bc0b861ba42f0cf53fa42ceed777c93"
+
+[loops]
+# DORY-LOOPS: the loop count is a server flag, one level per server. per_loop at every level
+# (the Planner, 2026-12-26). The count is read back from the server's log at every start:
+# the model's layer count there is input + recurrent * loops + output.
+levels = [1, 2, 3, 4]
+override = "dory2.num_loops=int:{loops},dory2.recurrent_kv_cache_mode=str:per_loop"
+key = "dory2.num_loops"
+cache_mode = "per_loop"

@@ -1,0 +1,32 @@
+{
+  "kind": "source",
+  "name": "bigcodebench",
+  "files": [
+    {
+      "path": "README.md",
+      "size": 8828,
+      "sha256": "ecf83775f5b479deb66704ddc7ea53df59a61468077d52037f21eee6450be932",
+      "upstream": "hf-git-blob-sha1"
+    },
+    {
+      "path": "data/v0.1.4-00000-of-00001.parquet",
+      "size": 2362110,
+      "sha256": "d9a4965821c9507ebdfb551c288656b2d5fe553234f5183044333ca8a4018267",
+      "upstream": "hf-lfs-sha256"
+    }
+  ],
+  "source": {
+    "repo_id": "bigcode/bigcodebench",
+    "revision": "b74c0d0bf70d2c0bc459be537895cca163007f1a",
+    "repo_type": "dataset",
+    "allow_patterns": [
+      "README.md",
+      "data/v0.1.4-*.parquet"
+    ]
+  },
+  "local_dir_name": "bigcode--bigcodebench",
+  "schema": "weaver-train/tree-manifest/v1",
+  "created_at": "2026-12-19T16:32:38+00:00",
+  "tree_hash": "a298e741f9d46ef922becf1f4c4029f3343a51b84e3ac4373316cf493d024b22",
+  "total_bytes": 2370938
+}

@@ -11,14 +11,19 @@
 #    their mark, as the CPU command of CLAUDE.md does.
 # 2. Tests that skip themselves because local material is not in the
 #    repository. Each names its reason when it skips, and pytest prints the
-#    reasons at the end of the run (`-rfEs`). On main of 2026-12-31 they are 101:
+#    reasons at the end of the run (`-rfEs`). On the runner, with the coding
+#    baselines of 2027-01-01, they are 136:
 #    - 68 need the STE lexicon, the approved word list or the kit source. These
 #      are built from the operator's copy of ASD-STE100 and from dataset text,
 #      and neither is committed;
 #    - 30 need the Q8_0 toolchain or the signing environment, which are local
 #      builds;
 #    - 2 need the verified Granite pair tree and held-out sources with the
-#      folded prompt, and 1 needs the grader's pinned inputs: local stores.
+#      folded prompt, and 1 needs the grader's pinned inputs: local stores;
+#    - 35 skip for another reason: they start the sandbox that scores a coding
+#      benchmark (`tests/test_codebench.py`). It needs unprivileged user
+#      namespaces, and the runner does not give them. So this job does not
+#      test the sandbox. These tests run on a machine that has the namespaces.
 #
 # No other test is left out. A test that comes to need a card or a model gets
 # its mark or its skip with a reason, and is never skipped in silence.

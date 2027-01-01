@@ -31,9 +31,12 @@ This is the commit of step one and of the SPU.
 This build is not the SPU's build. CCCL 3.5.0 is outside the SPU's window.
 Every record and report says so.
 
-**QM-INPUT.** Before each command:
+**QM-INPUT.** Before each command that reads a sealed file:
 - verify the Q8_0 run directory against `manifests/derived/granite-4.2-30b-q8_0.json`;
 - verify the bf16 reference against `manifests/derived/granite-4.2-30b-bf16.json`.
+
+`toolchain` and `table` read no sealed file: one builds the tools, the other prints a stored
+record. `seal-reference` verifies the Q8_0 run directory alone, since it makes the reference.
 
 The files are read only. Nothing writes to a sealed directory.
 

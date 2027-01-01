@@ -1,0 +1,2371 @@
+{
+ "kind": "codebench",
+ "run": "s121-bigcodebench-hard-on",
+ "engine": "llama-cpp-gguf",
+ "build_caveat": "CUDA build with CCCL 3.5.0, outside the SPU's CCCL window (3.1.4 to 3.3.4): our build, not the SPU's",
+ "bench": "bigcodebench-hard",
+ "snapshot": {
+  "snapshot": "bigcodebench-hard-2026-12-19",
+  "tasks": 148,
+  "tree_hash": "1cd243655a80147cea176802c1e90a49e52372e858a4c67a25d8059ecbfcaf7a"
+ },
+ "excluded": {
+  "BigCodeBench/101": "needs the network, which the sandbox has none of: fetches the Boston housing data from a live URL",
+  "BigCodeBench/177": "needs nltk data the environment lacks (punkt); nltk downloads it at run time, and the sandbox has no network",
+  "BigCodeBench/590": "needs the network, which the sandbox has none of: fetches en.wikibooks.org",
+  "BigCodeBench/655": "needs nltk data the environment lacks (stopwords); nltk downloads it at run time, and the sandbox has no network",
+  "BigCodeBench/1012": "needs the network, which the sandbox has none of: downloads from drive.google.com",
+  "BigCodeBench/1040": "needs the network, which the sandbox has none of: serves and connects over a real socket"
+ },
+ "base": {
+  "gguf_sha256": "bd4d72b3377da4ab95b192575e4cd01d2babeb7042a1ebfa1e0e4d5345f5f888",
+  "derived_tree": "4022bccb793a5afd78b4b7f6e1d90fe880594dfab146f6b32b660fb9a82f6bc5",
+  "revision": "9e668ce1c538387ef24d3644e9b0606647762636"
+ },
+ "server": {
+  "version": "version: 8783 (e21cdc11a)",
+  "build_info": "b8783-e21cdc11a",
+  "context": 8192,
+  "flags": [
+   "-ngl",
+   "all",
+   "--fit",
+   "off",
+   "-fa",
+   "on",
+   "-np",
+   "1",
+   "--split-mode",
+   "none",
+   "--main-gpu",
+   "0",
+   "--no-webui",
+   "--ctx-checkpoints",
+   "0",
+   "--cache-reuse",
+   "0"
+  ],
+  "cache_off_flags": [
+   "--no-cache-prompt",
+   "--cache-ram",
+   "0"
+  ],
+  "seed": 0
+ },
+ "decode": {
+  "temperature": 0,
+  "top_k": 1,
+  "samplers": [
+   "top_k"
+  ],
+  "budget": 1280,
+  "enable_thinking": true,
+  "think_end": "<|im_start|>assistant\n<think></think>",
+  "think_open": "<|im_start|>assistant\n<think>\n",
+  "think_close": "</think>",
+  "budget_thinking": 32768,
+  "context_thinking": 40960
+ },
+ "thinking": {
+  "on": true,
+  "budget": 32768,
+  "context": 40960,
+  "render_end": "<|im_start|>assistant\n<think>\n"
+ },
+ "prompt": {
+  "system": "",
+  "user": "Please provide a self-contained Python script that solves the following problem in a markdown code block:\n```\n{prompt}\n```\n"
+ },
+ "cards": [
+  [
+   {
+    "card": 0,
+    "bus": "00000000:01:00.0",
+    "identity": {
+     "guest_bus": "00000000:01:00.0",
+     "guest_index": 0,
+     "uuid": "GPU-1bb3da64-04e7-49c0-3b6b-7ef66c6175b9",
+     "name": "NVIDIA RTX A6000"
+    },
+    "device_line": "llama_model_load_from_file_impl: using device CUDA0 (NVIDIA RTX A6000) (0000:01:00.0) - 48291 MiB free"
+   },
+   {
+    "card": 1,
+    "bus": "00000000:02:00.0",
+    "identity": {
+     "guest_bus": "00000000:02:00.0",
+     "guest_index": 1,
+     "uuid": "GPU-23d0fcf6-4789-6f24-fdfd-2f5d58073f0d",
+     "name": "NVIDIA RTX A6000"
+    },
+    "device_line": "llama_model_load_from_file_impl: using device CUDA0 (NVIDIA RTX A6000) (0000:02:00.0) - 48291 MiB free"
+   }
+  ],
+  [
+   {
+    "card": 0,
+    "bus": "00000000:02:00.0",
+    "identity": {
+     "guest_bus": "00000000:02:00.0",
+     "guest_index": 1,
+     "uuid": "GPU-23d0fcf6-4789-6f24-fdfd-2f5d58073f0d",
+     "name": "NVIDIA RTX A6000"
+    },
+    "device_line": "llama_model_load_from_file_impl: using device CUDA0 (NVIDIA RTX A6000) (0000:02:00.0) - 48291 MiB free"
+   },
+   {
+    "card": 1,
+    "bus": "00000000:01:00.0",
+    "identity": {
+     "guest_bus": "00000000:01:00.0",
+     "guest_index": 0,
+     "uuid": "GPU-1bb3da64-04e7-49c0-3b6b-7ef66c6175b9",
+     "name": "NVIDIA RTX A6000"
+    },
+    "device_line": "llama_model_load_from_file_impl: using device CUDA0 (NVIDIA RTX A6000) (0000:01:00.0) - 48291 MiB free"
+   }
+  ]
+ ],
+ "card_shift": [
+  0,
+  1
+ ],
+ "subset": [
+  null,
+  null
+ ],
+ "code": [
+  {
+   "commit": "bbf362cc85dc597f690e53d532a7a1ced0e67657",
+   "dirty": false,
+   "files": {
+    "scripts/codebench/codebench.py": "f24923de4e85de873b60abdc33878e7a000225b69cc5f7e0ea6c574ee7bed59c",
+    "scripts/codebench/sandbox.py": "4e177da1e9a53429bea86fafb157ad1304553c785d4e8ac9801478d48ccf153c",
+    "scripts/codebench/sandbox_init.py": "5190063458f30d8ea3ffbc730976ac358cfa31453d0b00137e29c7e839c5d30a",
+    "scripts/codebench/bcb_env.py": "246f37268b2ee809ea42abec24809b5e068d3a01f292583c712e6ac074cdab85",
+    "scripts/grader/grader_server.py": "a46fc8443bb45bbd6fe1c06fe8b277d31550a2052c2b23b2593a268d653bafd5",
+    "config/codebench.toml": "32f06909fbc65a4af640a21ddcba997347afd34b17c051a93b005775aefcbd1e"
+   }
+  },
+  {
+   "commit": "bbf362cc85dc597f690e53d532a7a1ced0e67657",
+   "dirty": false,
+   "files": {
+    "scripts/codebench/codebench.py": "f24923de4e85de873b60abdc33878e7a000225b69cc5f7e0ea6c574ee7bed59c",
+    "scripts/codebench/sandbox.py": "4e177da1e9a53429bea86fafb157ad1304553c785d4e8ac9801478d48ccf153c",
+    "scripts/codebench/sandbox_init.py": "5190063458f30d8ea3ffbc730976ac358cfa31453d0b00137e29c7e839c5d30a",
+    "scripts/codebench/bcb_env.py": "246f37268b2ee809ea42abec24809b5e068d3a01f292583c712e6ac074cdab85",
+    "scripts/grader/grader_server.py": "a46fc8443bb45bbd6fe1c06fe8b277d31550a2052c2b23b2593a268d653bafd5",
+    "config/codebench.toml": "32f06909fbc65a4af640a21ddcba997347afd34b17c051a93b005775aefcbd1e"
+   }
+  }
+ ],
+ "score_code": [
+  {
+   "commit": "df4fb6a88a5f215a2d2abedbdfc488372e3feb67",
+   "dirty": false,
+   "files": {
+    "scripts/codebench/codebench.py": "f24923de4e85de873b60abdc33878e7a000225b69cc5f7e0ea6c574ee7bed59c",
+    "scripts/codebench/sandbox.py": "4e177da1e9a53429bea86fafb157ad1304553c785d4e8ac9801478d48ccf153c",
+    "scripts/codebench/sandbox_init.py": "5190063458f30d8ea3ffbc730976ac358cfa31453d0b00137e29c7e839c5d30a",
+    "scripts/codebench/bcb_env.py": "246f37268b2ee809ea42abec24809b5e068d3a01f292583c712e6ac074cdab85",
+    "scripts/grader/grader_server.py": "a46fc8443bb45bbd6fe1c06fe8b277d31550a2052c2b23b2593a268d653bafd5",
+    "config/codebench.toml": "32f06909fbc65a4af640a21ddcba997347afd34b17c051a93b005775aefcbd1e"
+   }
+  },
+  {
+   "commit": "df4fb6a88a5f215a2d2abedbdfc488372e3feb67",
+   "dirty": false,
+   "files": {
+    "scripts/codebench/codebench.py": "f24923de4e85de873b60abdc33878e7a000225b69cc5f7e0ea6c574ee7bed59c",
+    "scripts/codebench/sandbox.py": "4e177da1e9a53429bea86fafb157ad1304553c785d4e8ac9801478d48ccf153c",
+    "scripts/codebench/sandbox_init.py": "5190063458f30d8ea3ffbc730976ac358cfa31453d0b00137e29c7e839c5d30a",
+    "scripts/codebench/bcb_env.py": "246f37268b2ee809ea42abec24809b5e068d3a01f292583c712e6ac074cdab85",
+    "scripts/grader/grader_server.py": "a46fc8443bb45bbd6fe1c06fe8b277d31550a2052c2b23b2593a268d653bafd5",
+    "config/codebench.toml": "32f06909fbc65a4af640a21ddcba997347afd34b17c051a93b005775aefcbd1e"
+   }
+  }
+ ],
+ "programs": {
+  "numpy": "1.21.2",
+  "python": "3.10.22"
+ },
+ "sandbox": {
+  "checked_at": "2026-12-20T03:52:31+00:00",
+  "env": {
+   "MPLBACKEND": "Agg",
+   "TF_CPP_MIN_LOG_LEVEL": "3",
+   "TF_ENABLE_ONEDNN_OPTS": "0",
+   "TZ": "UTC"
+  },
+  "limits": {
+   "address_space_mib": 30720,
+   "cpu_seconds": 240,
+   "file_size_mib": 64,
+   "open_files": 256,
+   "processes": 1024,
+   "stack_mib": 10,
+   "wall_seconds": 240,
+   "workers": 8
+  },
+  "probes": {
+   "cpu": {
+    "got": "killed:SIGXCPU",
+    "seconds": 2.168,
+    "want": "killed:SIGXCPU"
+   },
+   "fail": {
+    "got": "fail",
+    "seconds": 0.114,
+    "want": "fail"
+   },
+   "gpu_hidden": {
+    "got": "pass",
+    "seconds": 0.114,
+    "want": "pass"
+   },
+   "main_guard": {
+    "got": "pass",
+    "seconds": 0.114,
+    "want": "pass"
+   },
+   "memory": {
+    "got": "error:MemoryError",
+    "seconds": 0.114,
+    "want": "error:MemoryError"
+   },
+   "multiprocessing": {
+    "got": "pass",
+    "seconds": 0.114,
+    "want": "pass"
+   },
+   "nested_namespace": {
+    "got": "pass",
+    "seconds": 0.114,
+    "want": "pass"
+   },
+   "network": {
+    "got": "pass",
+    "seconds": 0.114,
+    "want": "pass"
+   },
+   "no_capabilities": {
+    "got": "pass",
+    "seconds": 0.114,
+    "want": "pass"
+   },
+   "private_tmp": {
+    "got": "pass",
+    "seconds": 0.114,
+    "want": "pass"
+   },
+   "processes": {
+    "got": "error:BlockingIOError",
+    "seconds": 0.314,
+    "want": "error:BlockingIOError"
+   },
+   "remount": {
+    "got": "pass",
+    "seconds": 0.114,
+    "want": "pass"
+   },
+   "syntax": {
+    "got": "error:SyntaxError",
+    "seconds": 0.114,
+    "want": "error:SyntaxError"
+   },
+   "wall": {
+    "got": "timeout",
+    "seconds": 3.001,
+    "want": "timeout"
+   },
+   "write_inside": {
+    "got": "pass",
+    "seconds": 0.114,
+    "want": "pass"
+   },
+   "write_outside": {
+    "got": "pass",
+    "seconds": 0.114,
+    "want": "pass"
+   }
+  }
+ },
+ "validate": {
+  "at": "2026-12-20T03:55:17+00:00",
+  "excluded": {
+   "BigCodeBench/101": "needs the network, which the sandbox has none of: fetches the Boston housing data from a live URL",
+   "BigCodeBench/1012": "needs the network, which the sandbox has none of: downloads from drive.google.com",
+   "BigCodeBench/1040": "needs the network, which the sandbox has none of: serves and connects over a real socket",
+   "BigCodeBench/177": "needs nltk data the environment lacks (punkt); nltk downloads it at run time, and the sandbox has no network",
+   "BigCodeBench/590": "needs the network, which the sandbox has none of: fetches en.wikibooks.org",
+   "BigCodeBench/655": "needs nltk data the environment lacks (stopwords); nltk downloads it at run time, and the sandbox has no network"
+  },
+  "failed": [
+   "BigCodeBench/101",
+   "BigCodeBench/1012",
+   "BigCodeBench/1040",
+   "BigCodeBench/177",
+   "BigCodeBench/590",
+   "BigCodeBench/655"
+  ],
+  "ok": true,
+  "sha256": "7d885482ae33e1faf5a6e4016a9293dcb47b18cac03c3cfb0dfe0ce3fcf859f9",
+  "statuses": {
+   "error:LookupError": 1,
+   "fail": 5,
+   "pass": 142
+  }
+ },
+ "passes": [
+  {
+   "pass": 1,
+   "tasks": 142,
+   "passed": 48,
+   "pass_at_1": 0.338,
+   "cut_at_budget": 0,
+   "statuses": {
+    "fail": 94,
+    "pass": 48
+   },
+   "reply_reasons": {
+    "ok": 142
+   },
+   "rules": {
+    "fence-defines": 142
+   },
+   "generate_seconds": 26046.6,
+   "predicted_tokens": 1053932,
+   "decode_tok_s": 20.46,
+   "replies_sha256": "bdfd7663db4281366718d7ebe0b6f967a838fa274ce145ade59a4f90c3004d71",
+   "scores_sha256": "14d5832702cc54b82fba0a0b911cc1a23750a95c255223a1a828cc56ca436427"
+  },
+  {
+   "pass": 2,
+   "tasks": 142,
+   "passed": 48,
+   "pass_at_1": 0.338,
+   "cut_at_budget": 0,
+   "statuses": {
+    "fail": 94,
+    "pass": 48
+   },
+   "reply_reasons": {
+    "ok": 142
+   },
+   "rules": {
+    "fence-defines": 142
+   },
+   "generate_seconds": 25966.8,
+   "predicted_tokens": 1053932,
+   "decode_tok_s": 20.52,
+   "replies_sha256": "32e7f3824d6cca97a134e75e34e092c5d675ed4013e696139ff661c888623bc8",
+   "scores_sha256": "5aa51125cc4212f25c6aee5f495fd688ffc677d0cc036acea5999b6eeb539665"
+  }
+ ],
+ "determinism": {
+  "passes": [
+   1,
+   2
+  ],
+  "tasks": 142,
+  "identical_replies": 142,
+  "identical_files": false,
+  "status_changes": [],
+  "other_card": 142,
+  "card_swap": "every problem ran on the other card",
+  "differing": []
+ },
+ "per_task": {
+  "BigCodeBench/100": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/1003": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/1004": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/1006": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/1008": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/1013": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/1015": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/1019": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/1020": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/1022": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/1039": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/1042": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/1053": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/1057": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/1077": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/108": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/1085": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/1124": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/1129": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/1137": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/120": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/123": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/124": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/129": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/13": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/139": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/147": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/15": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/161": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/162": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/17": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/184": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/187": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/19": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/199": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/208": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/211": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/214": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/227": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/239": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/241": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/267": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/273": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/274": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/287": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/302": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/308": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/310": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/313": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/324": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/326": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/34": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/341": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/346": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/360": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/367": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/368": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/37": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/374": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/399": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/401": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/409": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/417": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/418": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/424": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/443": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/445": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/454": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/458": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/461": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/477": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/486": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/492": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/501": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/502": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/503": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/509": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/511": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/513": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/526": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/528": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/530": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/532": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/553": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/560": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/567": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/574": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/579": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/582": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/583": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/587": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/592": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/593": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/594": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/618": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/636": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/637": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/654": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/657": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/678": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/720": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/723": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/752": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/760": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/763": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/765": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/771": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/777": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/785": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/800": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/82": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/826": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/845": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/854": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/857": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/865": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/870": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/879": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/89": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/897": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/906": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/914": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/915": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/916": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/917": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/92": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/928": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/93": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/942": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/945": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/952": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/955": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/963": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/964": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/969": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/971": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/985": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/988": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/99": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/990": [
+   "pass",
+   "pass"
+  ],
+  "BigCodeBench/998": [
+   "fail",
+   "fail"
+  ],
+  "BigCodeBench/999": [
+   "pass",
+   "pass"
+  ]
+ },
+ "task_cards": {
+  "BigCodeBench/100": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/1003": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/1004": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/1006": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/1008": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/1013": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/1015": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/1019": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/1020": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/1022": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/1039": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/1042": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/1053": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/1057": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/1077": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/108": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/1085": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/1124": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/1129": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/1137": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/120": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/123": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/124": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/129": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/13": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/139": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/147": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/15": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/161": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/162": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/17": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/184": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/187": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/19": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/199": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/208": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/211": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/214": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/227": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/239": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/241": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/267": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/273": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/274": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/287": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/302": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/308": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/310": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/313": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/324": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/326": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/34": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/341": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/346": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/360": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/367": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/368": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/37": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/374": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/399": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/401": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/409": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/417": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/418": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/424": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/443": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/445": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/454": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/458": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/461": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/477": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/486": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/492": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/501": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/502": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/503": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/509": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/511": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/513": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/526": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/528": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/530": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/532": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/553": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/560": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/567": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/574": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/579": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/582": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/583": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/587": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/592": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/593": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/594": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/618": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/636": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/637": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/654": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/657": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/678": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/720": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/723": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/752": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/760": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/763": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/765": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/771": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/777": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/785": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/800": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/82": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/826": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/845": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/854": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/857": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/865": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/870": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/879": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/89": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/897": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/906": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/914": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/915": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/916": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/917": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/92": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/928": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/93": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/942": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/945": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/952": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/955": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/963": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/964": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/969": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/971": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/985": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/988": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/99": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/990": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ],
+  "BigCodeBench/998": [
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   },
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   }
+  ],
+  "BigCodeBench/999": [
+   {
+    "bus": "00000000:02:00.0",
+    "guest_index": 1
+   },
+   {
+    "bus": "00000000:01:00.0",
+    "guest_index": 0
+   }
+  ]
+ }
+}

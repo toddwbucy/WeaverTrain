@@ -765,6 +765,26 @@ The joint check waits for the WeaverAgent loop.
 The operator also confirmed that stopping the forgotten agent-test server was authorized.
 For a later process that the executor did not start, stop it only on the operator's word.
 
+## 2026-11-02: restate-then-solve is named "preface, then solve"
+
+The [operator ruling][preface-ruling] of 2026-11-02 (Q4) was recorded on
+[issue 2][preface-record] and stood there alone until 2027-01-01. It is copied here.
+
+- Restate-then-solve, as rulings 6 and 9 of issue 2 use it, is renamed "preface, then
+  solve". The model's first emission each turn is a preface, an STE100 statement of the
+  input, and then the solution. Ruling 9's second bullet ("the model's first emission each
+  turn is the STE restatement") reads with "preface" for "STE restatement".
+- "Restatement" keeps its merged meaning in the WeaverAgent corpus, the repair: the model
+  re-emits after the checker's notes (CLASS-9 of the state-management PRD, and Spec 02).
+  That reverses the wording rule of the morning of 2026-11-02 that "restatement" means
+  restate-then-solve only.
+- Nothing in WeaverAgent's documents or code is renamed. The entry point of the preface is
+  unchanged: it is not in the first adapter's training data, and it enters the conversion
+  loop's rewrite turns at round 2 or later (rulings L and R, WeaverAgent issue 431).
+
+[preface-ruling]: https://github.com/toddwbucy/WeaverAgent/issues/437#issuecomment-6580579071
+[preface-record]: https://github.com/toddwbucy/WeaverTrain/issues/2#issuecomment-6580650687
+
 ## 2026-11-02: no more Gemini runs; the third STE batch is cancelled
 
 Decision of the operator, given through the review seat on PR #5 and recorded in issue #6.

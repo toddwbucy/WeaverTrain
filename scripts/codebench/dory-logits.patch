@@ -1,0 +1,73 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 7a234a6f5..859cad93c 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -35,6 +35,60 @@
+ #include <utility>
+ #include <fstream>
+ 
++// DORY-LOGITS: a read-only record of the raw logits at each sampled step, for the bitwise check.
++// It is off unless DORY_LOGITS_OUT names a file. It runs after the token is sampled and reads the
++// same buffer the sampler copied from: float32, the whole vocabulary, before any sampler.
++extern "C" {
++#include "vendor/hash/sha256/sha256.h"
++}
++#include <cstring>
++static void dory_logits_record(llama_context * ctx, int idx, int task_id, int64_t step, llama_token id) {
++    static const char * out_path = getenv("DORY_LOGITS_OUT");
++    if (out_path == nullptr) {
++        return;
++    }
++    static FILE * out = fopen(out_path, "ab");
++    static const char * dump_env = getenv("DORY_LOGITS_DUMP_STEP");
++    static const long long dump_step = dump_env ? atoll(dump_env) : -1;
++    const float * logits = llama_get_logits_ith(ctx, idx);
++    if (out == nullptr || logits == nullptr) {
++        fprintf(stderr, "DORY-LOGITS: cannot record (file %s, logits %p)\n", out_path, (const void *) logits);
++        abort();
++    }
++    const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx)));
++    const size_t n_bytes = (size_t) n_vocab * sizeof(float);
++    unsigned char digest[SHA256_DIGEST_SIZE];
++    sha256_hash(digest, (const unsigned char *) logits, n_bytes);
++    char hex[2 * SHA256_DIGEST_SIZE + 1];
++    for (int i = 0; i < SHA256_DIGEST_SIZE; i++) {
++        snprintf(hex + 2 * i, 3, "%02x", digest[i]);
++    }
++    int argmax = -1;
++    int n_nan  = 0;
++    for (int i = 0; i < n_vocab; i++) {
++        if (logits[i] != logits[i]) {
++            n_nan++;
++        } else if (argmax < 0 || logits[i] > logits[argmax]) {
++            argmax = i;
++        }
++    }
++    uint32_t max_bits = 0;
++    if (argmax >= 0) {
++        memcpy(&max_bits, &logits[argmax], sizeof(max_bits));
++    }
++    fprintf(out, "{\"task\":%d,\"step\":%lld,\"token\":%d,\"n_vocab\":%d,\"sha256\":\"%s\",\"max_bits\":\"%08x\",\"argmax\":%d,\"nan\":%d}\n",
++            task_id, (long long) step, (int) id, n_vocab, hex, max_bits, argmax, n_nan);
++    fflush(out);
++    if ((long long) step == dump_step) {
++        const std::string dump_path = std::string(out_path) + ".task" + std::to_string(task_id) + ".step" + std::to_string(step) + ".f32";
++        FILE * dump = fopen(dump_path.c_str(), "wb");
++        if (dump == nullptr || fwrite(logits, 1, n_bytes, dump) != n_bytes || fclose(dump) != 0) {
++            fprintf(stderr, "DORY-LOGITS: cannot write %s\n", dump_path.c_str());
++            abort();
++        }
++    }
++}
++
+ // fix problem with std::min and std::max
+ #if defined(_WIN32)
+ #define WIN32_LEAN_AND_MEAN
+@@ -4846,6 +4900,7 @@ private:
+                 scoped_timer timer(t_sampl, n_sampl);
+                 id = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, tok_idx);
+             }
++            dory_logits_record(slot.ctx_tgt, tok_idx, slot.task ? slot.task->id : -1, slot.stats.n_gen, id); // DORY-LOGITS
+ 
+             slot.i_batch = -1;
+ 
