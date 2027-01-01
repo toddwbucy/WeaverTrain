@@ -10,11 +10,7 @@ Python and takes no dependency on any other WeaverTools repository**: no imports
 couplings, shared fixtures or Cargo/Python linkage to `../WeaverAgent`,
 `../WeaverAnalysis`, `../WeaverWeb` or `../WeaverTools`. The suite-wide conventions in
 `../CLAUDE.md` (house style, seats, public-repository rules) still apply; its Rust
-commands do not. One thing stands beside that rule and is kept as it is: three checks of
-the runner tree (`check_install.py`, `closure_refusals.py` and `lay_tree.py` in
-`scripts/runner_tree/`) load WeaverAgent's installer file, which the operator gives them as
-an argument, only to check that the installer takes the tree, and no build, test or other
-program of this repository needs that file.
+commands do not.
 
 Goal: LoRA fine-tune `nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16` (pinned in
 `config/models.toml`) in bf16 and benchmark it untrained versus trained, for WeaverTools
