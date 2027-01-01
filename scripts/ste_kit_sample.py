@@ -150,7 +150,6 @@ def main(argv=None) -> int:
             need_final -= 1
         else:
             pool = [s for s in segs if s["kind"] == "narration" and have[s["bin"]] < want[s["bin"]]]
-            # leave room in each bin for the finals still to come (they are long)
             if not pool:
                 continue
             s = rng.choice(pool)
