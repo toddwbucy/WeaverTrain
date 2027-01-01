@@ -247,6 +247,8 @@ def probe(ctx: dict, *, contexts: int, size: int, cache: str, mode: str, adapter
     if engine["device_bus"] is not None:
         require(norm_bus(engine["device_bus"]) == norm_bus(ctx["bus"]),
                 f"CR-CARD: the engine ran on {engine['device_bus']}, not {ctx['bus']}")
+    else:  # a probe that passed has loaded the model, and the load names the card
+        require(rec["verdict"] != "pass", "CR-CARD: the engine's log does not show its card")
     require(rec["verdict"] != "stop", f"CR-FIT: probe {tag} failed for a reason other than memory "
                                       f"(exit {r.returncode}, status {(result or {}).get('status')})")
     return rec

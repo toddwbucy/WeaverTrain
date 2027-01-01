@@ -305,3 +305,59 @@ def test_too_few_calls_give_no_figure(tmp_path):
     with open(log, "a") as f:
         f.write(call_text(14600, 10.0) * 2)
     assert bp.same_run_change(bp.per_log_calls(d, since)) is None
+
+
+def test_a_step_whose_log_does_not_show_the_card_is_stopped(rig, monkeypatch):
+    """With no "using device" line the card check was skipped, and the step passed on a card that nobody saw."""
+    monkeypatch.setattr(bp, "card_now", lambda bus: 1)
+    binary = rig["build"] / "batch"
+    binary.write_text(STUB.replace("using device CUDA0", "using no device"))
+    (rig["build"] / "build.json").write_text(json.dumps({
+        "binary": str(binary), "binary_sha256": bp.cr.sha256_file(binary), "source_sha256": bp.cr.sha256_file(bp.SOURCE)}))
+    with pytest.raises(bp.BatchError, match="BR-CARD: the engine's log does not show its card"):
+        bp.run("smoke", rig["build"], rig["prompts"], rig["out"], rig["watch"], False)
+    steps = [json.loads(ln) for ln in (rig["out"] / "steps.jsonl").read_text().splitlines()]
+    assert [(s["tag"], s["verdict"], s["device_bus"]) for s in steps] == [("smoke-ref", "stop", None)]
+    assert json.loads((rig["out"] / "run.json").read_text())["status"] == "failed"
+
+
+def waited(rig, monkeypatch):
+    answers = iter([1, None])  # idle for the first step, busy before the second
+    monkeypatch.setattr(bp, "card_now", lambda bus: next(answers))
+    assert bp.run("smoke", rig["build"], rig["prompts"], rig["out"], rig["watch"], False)["status"] == "waited"
+    monkeypatch.setattr(bp, "card_now", lambda bus: 1)
+
+
+def test_a_resume_with_other_prompts_is_refused(rig, monkeypatch, tmp_path):
+    """--resume compared the plan's name and the binary. Steps of two sets of prompts went under one run.json."""
+    waited(rig, monkeypatch)
+    other = tmp_path / "other-prompts"
+    other.mkdir()
+    items = []
+    for name in [bp.p(i) for i in range(2)] + ["to-ste-00.txt"]:
+        (other / name).write_text(name + " of another run")
+        items.append({"file": name, "sha256": hashlib.sha256((name + " of another run").encode()).hexdigest()})
+    (other / "prompts.json").write_text(json.dumps({"run_id": "003", "prompts": items[:2], "to_ste": items[2]}))
+    with pytest.raises(bp.BatchError, match="BR-RECORD: --resume names other prompts"):
+        bp.run("smoke", rig["build"], other, rig["out"], rig["watch"], True)
+    # the same run id and other text is refused as well
+    (other / "prompts.json").write_text(json.dumps({"run_id": "002", "prompts": items[:2], "to_ste": items[2]}))
+    with pytest.raises(bp.BatchError, match="BR-RECORD: --resume names other prompts"):
+        bp.run("smoke", rig["build"], other, rig["out"], rig["watch"], True)
+    assert bp.done_tags(rig["out"]) == {"smoke-ref"}
+    # a record from before this check holds no hash of the prompts: the run id and the folder are compared
+    rec = json.loads((rig["out"] / "run.json").read_text())
+    del rec["prompts"]["sha256"]
+    (rig["out"] / "run.json").write_text(json.dumps(rec))
+    with pytest.raises(bp.BatchError, match="BR-RECORD: --resume names other prompts"):
+        bp.run("smoke", rig["build"], other, rig["out"], rig["watch"], True)
+    assert bp.run("smoke", rig["build"], rig["prompts"], rig["out"], rig["watch"], True)["status"] == "done"
+
+
+@pytest.mark.parametrize("name", ["m.gguf", "l.gguf"])
+def test_a_resume_after_the_model_or_the_adapter_file_changed_is_refused(rig, monkeypatch, tmp_path, name):
+    waited(rig, monkeypatch)
+    (tmp_path / name).write_bytes(b"y")
+    with pytest.raises(bp.BatchError, match="BR-RECORD: .* changed since the run began"):
+        bp.run("smoke", rig["build"], rig["prompts"], rig["out"], rig["watch"], True)
+    assert bp.done_tags(rig["out"]) == {"smoke-ref"}
