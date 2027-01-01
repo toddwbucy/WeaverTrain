@@ -11,8 +11,8 @@ A task matches an example on any of these exact keys, each recorded separately:
   issue_text   the task's problem statement, whitespace-normalized, found inside a
                user message of the example (whole statement, or its first 400
                characters when longer)
-  base_commit  the task's 40-hex base commit anywhere in the example
-  instance_id  the task's instance id (owner__repo-N) anywhere in the example
+  base_commit  the task's 40-hex base commit anywhere in the example, in any case
+  instance_id  the task's instance id (owner__repo-N) anywhere in the example, in any case
   github_ref   github.com/<repo>/(pull|issues)/<N> for the task's PR number or any of
                its issue numbers (Multi-SWE-bench records the resolved issues)
 
@@ -58,7 +58,10 @@ WS = re.compile(r"\s+")
 # or digit of another script right beside a key ends it, as a space does. A language that is written
 # without spaces puts a key right beside a letter, and the key is found there. A letter with an
 # accent right before a commit ends it too: that can only add a hit.
-HEX40 = re.compile(r"\b[0-9a-f]{40}\b", re.ASCII)
+# A commit and an instance id are found in any case: some tools print a hash in capitals, and GitHub
+# takes an owner and a repository in any case, as the reference below does already. Both sides are
+# made small before they are compared. That can only add a hit.
+HEX40 = re.compile(r"\b[0-9a-fA-F]{40}\b", re.ASCII)
 # Anchored at a token start: unanchored, the regex retries from every character of a
 # long word run and is ~30x slower on this data (same matches).
 INSTANCE = re.compile(r"(?<![\w.-])[\w.-]+__[\w.-]+-\d+", re.ASCII)
@@ -176,10 +179,12 @@ def match(raw_tasks: list[dict], rows) -> dict:
     commits, refs = defaultdict(set), defaultdict(set)
     for t in tasks:
         if t["base_commit"]:
-            commits[t["base_commit"]].add(t["instance_id"])
+            commits[t["base_commit"].lower()].add(t["instance_id"])
         for num in [t["number"], *t["issue_numbers"]]:
             refs[(t["repo"].lower(), num)].add(t["instance_id"])
-    ids = {t["instance_id"] for t in tasks}
+    ids = defaultdict(set)  # an id in small letters -> the ids of the snapshot that read so: each is a hit
+    for t in tasks:
+        ids[t["instance_id"].lower()].add(t["instance_id"])
 
     n = 0
     repo_rows = Counter()
@@ -192,11 +197,12 @@ def match(raw_tasks: list[dict], rows) -> dict:
         if repo_l:
             repo_rows[repo_l] += 1
         # keys found anywhere in the example, by token extraction (one pass each)
-        for h in set(HEX40.findall(raw)) & commits.keys():
+        for h in {h.lower() for h in HEX40.findall(raw)} & commits.keys():
             for tid in commits[h]:
                 hits[tid][uuid].add("base_commit")
-        for tid in set(INSTANCE.findall(raw)) & ids:
-            hits[tid][uuid].add("instance_id")
+        for found in {i.lower() for i in INSTANCE.findall(raw)} & ids.keys():
+            for tid in ids[found]:
+                hits[tid][uuid].add("instance_id")
         for r, num in set(GHREF.findall(raw)):
             for tid in refs.get((r.lower(), num), ()):
                 hits[tid][uuid].add("github_ref")
