@@ -383,9 +383,13 @@ def work_part(d: Path, a, judge, root: Path) -> dict:
                 break
             guard(d, inputs, last, judge)
             ok, fails = judge_round(d, inputs, judge)
-            with open(d / f"repair-{last}.jsonl", "w", encoding="utf-8") as f:
+            # The file's presence marks the round as judged, so it appears whole or not at all: a stop
+            # while it is written leaves only the other name, and the next start judges the round again.
+            tmp = d / f".repair-{last}.jsonl.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
                 for x in fails:
                     f.write(json.dumps(x) + "\n")
+            os.replace(tmp, d / f"repair-{last}.jsonl")
             meta["rounds"].setdefault(str(last), {})["pass"] = ok
             (d / "part.json").write_text(json.dumps(meta, indent=1) + "\n")
             print(f"{d.name}: round {last}: {ok}/{len(inputs)} pass", flush=True)

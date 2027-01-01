@@ -452,3 +452,48 @@ def test_sample_records_counter_settings_only_when_counted(world, monkeypatch, m
         assert record["enable_thinking"] is True and record["tools"] is True
     else:
         assert "enable_thinking" not in record and "tools" not in record
+
+
+class StoppedWhileWritten(list):
+    """The rows that failed, for a run that is stopped while it writes them: AFTER rows go out, then the stop."""
+
+    def __init__(self, rows, after):
+        super().__init__(rows)
+        self.after = after
+
+    def __iter__(self):
+        yield from list.__iter__(self[:self.after])
+        raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("written", [0, 1])
+def test_a_stop_while_the_repair_file_is_written_leaves_the_round_to_be_judged_again(tmp_path, monkeypatch, written):
+    """The repair file's presence is the mark that its round was judged. A stop while it is written left it
+    empty or short: the empty file then read as "no row failed" and the part was done, and the short one sent
+    only some of the failed rows to the repair round."""
+    d = tmp_path / "p001"
+    d.mkdir()
+    inputs = [{"id": "T001.001", "kind": "message", "text": "one"}, {"id": "T001.002", "kind": "message", "text": "two"}]
+    (d / "input.jsonl").write_text("".join(json.dumps(r) + "\n" for r in inputs))
+    (d / "part.json").write_text(json.dumps({"input_sha256": batch.exp.sha256(d / "input.jsonl"), "rounds": {}}))
+    (d / "round1.jsonl").write_text("")
+    fails = [{**r, "previous": "", "problems": "- a rule"} for r in inputs]
+    judged, sessions = [], []
+    monkeypatch.setattr(batch.exp, "incomplete", lambda d, n: None)
+    monkeypatch.setattr(batch, "guard", lambda *a: None)
+    monkeypatch.setattr(batch, "spent", lambda *a: 0.0)
+    monkeypatch.setattr(batch, "session", lambda d, model, msg, title, timeout: sessions.append(title) or 0)
+    a = SimpleNamespace(repairs=1, budget=1.0, model="m", timeout=1)
+
+    monkeypatch.setattr(batch, "judge_round", lambda *x: judged.append("stopped") or (0, StoppedWhileWritten(fails, written)))
+    with pytest.raises(KeyboardInterrupt):
+        batch.work_part(d, a, None, tmp_path)
+    assert not (d / "repair-1.jsonl").exists()            # no mark: the round is not judged yet
+
+    monkeypatch.setattr(batch, "judge_round", lambda *x: judged.append("whole") or (0, fails))
+    meta = batch.work_part(d, a, None, tmp_path)           # the next start
+    assert judged == ["stopped", "whole"]
+    assert batch.read_jsonl(d / "repair-1.jsonl") == fails
+    assert meta["rounds"]["1"]["pass"] == 0
+    assert sessions == ["p001-round2"] and meta["state"] != "done"   # both rows went to the repair round
+    assert sorted(p.name for p in d.iterdir()) == ["input.jsonl", "part.json", "repair-1.jsonl", "round1.jsonl"]
