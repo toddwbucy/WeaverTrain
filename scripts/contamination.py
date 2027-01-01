@@ -53,11 +53,16 @@ from weaver_train import manifest as mf  # noqa: E402
 
 ISSUE_PREFIX = 400
 WS = re.compile(r"\s+")
-HEX40 = re.compile(r"\b[0-9a-f]{40}\b")
+# The keys are ASCII: a commit is hex digits, and an instance id and a repository are GitHub names.
+# So only an ASCII letter, digit or underscore counts as a part of a word here (re.ASCII). A letter
+# or digit of another script right beside a key ends it, as a space does. A language that is written
+# without spaces puts a key right beside a letter, and the key is found there. A letter with an
+# accent right before a commit ends it too: that can only add a hit.
+HEX40 = re.compile(r"\b[0-9a-f]{40}\b", re.ASCII)
 # Anchored at a token start: unanchored, the regex retries from every character of a
 # long word run and is ~30x slower on this data (same matches).
-INSTANCE = re.compile(r"(?<![\w.-])[\w.-]+__[\w.-]+-\d+")
-GHREF = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/(\d+)", re.I)
+INSTANCE = re.compile(r"(?<![\w.-])[\w.-]+__[\w.-]+-\d+", re.ASCII)
+GHREF = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/(\d+)", re.I | re.ASCII)
 # A line break, tab or the like that is still written as an escape after decoding: one or more
 # backslashes and the letter. It stands in JSON that an example keeps inside a string.
 # A backslash and one of these letters in a path ("C:\f" and then 40 hex digits) reads the same, and
@@ -157,6 +162,10 @@ def _example(row: dict):
 def match(raw_tasks: list[dict], rows) -> dict:
     """Match tasks against an iterable of (uuid, repo, user texts, decoded text)."""
     tasks = [normalize(t) for t in raw_tasks]
+    for t in tasks:  # the patterns find ASCII keys alone: a task with another key would never be found
+        for key in (t["instance_id"], t["repo"], t["base_commit"], t["number"], *t["issue_numbers"]):
+            if key and not key.isascii():
+                raise ValueError(f"task {t['instance_id']!r} has a key that is not ASCII ({key!r}): the filter could not find it")
     by_repo = defaultdict(list)
     for t in tasks:
         for stmt in (norm(x) for x in t["statements"]):

@@ -5,6 +5,8 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "contamination.py"
 spec = importlib.util.spec_from_file_location("contamination", SCRIPT)
 contamination = importlib.util.module_from_spec(spec)
@@ -112,6 +114,37 @@ def test_a_key_after_a_backslash_that_is_no_escape_is_found(tmp_path):
     """The text as it is decoded is searched too: here the commit's first letter is the b after the backslash."""
     out = contamination.match([MSB_TASK], read_back(tmp_path, {"path": "see objects\\" + "b" * 40}))
     assert {h["uuid"]: h["keys"] for h in out["hits"]} == {"path": ["base_commit"]}
+
+
+CJK = ("\u4fee\u590d\u4e86\u63d0\u4ea4", "\u4e2d\u7684\u95ee\u9898")      # Chinese letters: written without spaces
+
+
+def test_a_key_right_beside_a_letter_or_digit_that_is_not_ascii_is_found(tmp_path):
+    """#121: the patterns counted every letter and digit of every script as a part of a word. In a language that is
+    written without spaces a key stands right beside a letter, and it was not found. The keys are ASCII."""
+    commit, ref = "a" * 40, "github.com/acme/widget/pull/42"
+    beside = {"cjk-commit": CJK[0] + commit + CJK[1], "cjk-id": CJK[0] + "acme__widget-42" + CJK[1],
+              "accent-commit": "caf\u00e9" + commit, "cyrillic-id": "\u0437\u0430\u0434\u0430\u0447\u0430acme__widget-42",
+              "wide-digit-id": "acme__widget-42\uff14", "wide-digit-commit": "\uff11" + commit + "\uff12",
+              "other-digit-ref": ref + "\u0663", "cjk-ref": CJK[0] + ref + CJK[1],
+              "other-case-ref": CJK[0] + "GitHub.com/Acme/Widget/Pull/42" + CJK[1]}
+    out = contamination.match([SWE_TASK], read_back(tmp_path, beside))
+    key_of = {"commit": "base_commit", "id": "instance_id", "ref": "github_ref"}
+    assert {h["uuid"]: h["keys"] for h in out["hits"]} == {u: [key_of[u.rsplit("-", 1)[1]]] for u in beside}
+
+
+def test_a_longer_ascii_id_commit_or_number_beside_such_a_letter_is_still_no_match(tmp_path):
+    near = {"m1": CJK[0] + "a" * 41 + CJK[1], "m2": CJK[0] + "xacme__widget-42" + CJK[1], "m3": "acme__widget-421" + CJK[1],
+            "m4": "github.com/acme/widget/pull/420" + CJK[1], "m5": CJK[0] + "commit_" + "a" * 40,
+            "m6": CJK[0] + "my-acme__widget-42", "m7": CJK[0] + "a" * 40 + "b" + CJK[1], "m8": "github.com/acm\u00e9/widget/pull/42"}
+    assert contamination.match([SWE_TASK], read_back(tmp_path, near))["hits"] == []
+
+
+@pytest.mark.parametrize("field,value", [("instance_id", "acm\u00e9__widget-42"), ("repo", "acm\u00e9/widget"), ("base_commit", "\uff41" * 40)])
+def test_a_task_whose_key_is_not_ascii_stops_the_filter(field, value):
+    """The patterns find ASCII keys alone. A task with another key would never be found, and nothing would say so."""
+    with pytest.raises(ValueError, match="not ASCII"):
+        contamination.match([{**SWE_TASK, field: value}], [])
 
 
 def test_a_longer_id_or_commit_is_still_no_match(tmp_path):
