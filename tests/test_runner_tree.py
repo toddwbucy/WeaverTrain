@@ -140,6 +140,31 @@ def test_a_tree_that_is_its_manifest_is_equal_and_a_changed_one_is_not(tmp_path,
     assert "added\tlib/b.txt" in capsys.readouterr().out
 
 
+# ------------------------------------------------------------------ survey.py
+def survey(root: Path) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-I", str(TOOLS / "survey.py"), str(root)], capture_output=True, text=True, timeout=120)
+
+
+def test_the_survey_of_a_root_that_is_not_there_is_no_survey_of_an_empty_tree(tmp_path):
+    """#111, 8: a root that does not exist gave counts of zero and exit 0."""
+    (tmp_path / "empty").mkdir()
+    assert survey(tmp_path / "empty").returncode == 0
+    done = survey(tmp_path / "no-such-root")
+    assert done.returncode != 0 and "no-such-root" in done.stderr and "kinds" not in done.stdout
+
+
+@not_root
+def test_the_survey_stops_at_a_folder_that_it_cannot_list(tmp_path):
+    """#111, 8: a folder that cannot be listed was passed over, and its content was not counted."""
+    put(tmp_path / "root" / "shut" / "inside.py", b"")
+    os.chmod(tmp_path / "root" / "shut", 0o311)
+    try:
+        done = survey(tmp_path / "root")
+    finally:
+        os.chmod(tmp_path / "root" / "shut", 0o755)
+    assert done.returncode != 0 and "shut" in done.stderr and "kinds" not in done.stdout
+
+
 # ------------------------------------------------------------------ validate_canonical.py
 def test_the_probes_of_an_interpreter_write_no_bytecode_into_its_tree(tmp_path):
     """#111, 2: the two probes that run before a scoring imported without -B. On a tree that can be

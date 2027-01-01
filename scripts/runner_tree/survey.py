@@ -2,6 +2,9 @@
 not printable ASCII, .pth files and direct_url.json files.
 
     python3 -I survey.py ROOT
+
+A root that is not there, or a folder that cannot be listed, stops the survey: an empty
+tree and a tree that was not read are not the same answer.
 """
 import collections
 import os
@@ -9,13 +12,18 @@ import stat
 import struct
 import sys
 
+
+def not_read(error):
+    raise SystemExit(f"cannot list {error.filename}: {error.strerror}; no survey")
+
+
 root = sys.argv[1]
 kinds = collections.Counter()
 modes = collections.Counter()
 elf = collections.Counter()
 nonascii, badelf, pth, durl = [], [], [], []
 pyc = pycache = total = py = 0
-for here, dirs, files in os.walk(root):
+for here, dirs, files in os.walk(root, onerror=not_read):
     for d in dirs:
         if d == "__pycache__":
             pycache += 1
