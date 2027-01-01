@@ -229,6 +229,43 @@ def test_a_link_to_a_file_that_the_format_removes_goes_with_it(tmp_path):
                               ("link-absolute-or-outside-or-dangling", "lib/a-link -> a.so")]
 
 
+# ------------------------------------------------------------------ measure_imports.py
+@pytest.mark.skipif(not can_be_root_in_a_namespace(), reason="no unprivileged user namespaces here, so root cannot be played")
+def test_the_measured_imports_write_no_bytecode_into_the_tree_also_for_root(tmp_path):
+    """#111, 9: for root a folder of mode 0555 keeps nothing out, and the imports ran without -B."""
+    tree = tmp_path / "tree"
+    put(made_up_interpreter(tree) / "measured.py", b"VALUE = 1\n")
+    done = subprocess.run(["unshare", "-r", sys.executable, "-I", str(TOOLS / "measure_imports.py"), str(tree), str(tmp_path / "scratch"), "measured"],
+                          capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stderr[-600:]
+    said = json.loads(done.stdout)
+    assert sorted(said["seconds"]) == ["measured"]
+    assert (said["pyc_files_before"], said["pyc_files_after"]) == (0, 0)
+    assert compiled(tree) == []
+
+
+def test_the_folders_are_set_back_when_setting_them_fails_part_of_the_way(tmp_path, monkeypatch):
+    """#111, 10: the folders were set 0555 before the `try`, so a failure part of the way left the
+    ones already changed as they were."""
+    tree = tmp_path / "tree"
+    put(made_up_interpreter(tree) / "measured.py", b"")
+    folders = sorted(here for here, _, _ in os.walk(tree))
+    assert len(folders) == 5
+    real, calls = os.chmod, []
+
+    def chmod(path, mode, **more):
+        calls.append(path)
+        if len(calls) == 3:
+            raise PermissionError(1, "made up", str(path))
+        real(path, mode, **more)
+
+    monkeypatch.setattr(measure_imports.os, "chmod", chmod)
+    with pytest.raises(PermissionError):
+        measure_imports.main([str(tree), str(tmp_path / "scratch"), "measured"])
+    monkeypatch.undo()
+    assert {here: oct(os.stat(here).st_mode & 0o7777) for here in folders} == {here: "0o755" for here in folders}
+
+
 # ------------------------------------------------------------------ validate_canonical.py
 def test_the_probes_of_an_interpreter_write_no_bytecode_into_its_tree(tmp_path):
     """#111, 2: the two probes that run before a scoring imported without -B. On a tree that can be
