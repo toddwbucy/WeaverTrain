@@ -96,3 +96,22 @@ def test_the_repeat_runs_the_drawn_on_the_other_card_as_a_later_pass(tmp_path, m
     (out / "RUN.json").write_text(json.dumps({"bench": "bigcodebench-hard", "thinking": "on", "effort": "low"}))
     assert rp.main(["generate", out.name, "--bus", "bus-a"]) == 0 and seen["effort"] == "low"
     assert inkling.load_config()["thinking"]["on"] == "high"
+
+
+def test_the_repeat_refuses_a_run_that_it_cannot_repeat_as_it_was(tmp_path, monkeypatch, capsys):
+    """Only the run's effort is carried into the repeat. A seeded run would be repeated greedy at seed 0, and a
+    run at the large cap at the small one, and the differences would read as the model's."""
+    monkeypatch.setenv("WEAVER_TRAIN_CODEBENCH_STORE", str(tmp_path))
+    out = run_with_a_first_pass(tmp_path)
+    assert rp.main(["draw", out.name]) == 0
+    started = []
+    monkeypatch.setattr(inkling, "main", lambda argv: started.append(argv) or 0)
+    plain = {"bench": "bigcodebench-hard", "thinking": "on"}
+    for extra, word in (({"seed": 3, "sampling": {"temperature": 0.8}}, "seed"), ({"seed": 0, "sampling": {}}, "seed"),
+                        ({"cap": "large"}, "cap")):
+        (out / "RUN.json").write_text(json.dumps({**plain, **extra}))
+        assert rp.main(["generate", out.name, "--bus", "bus-a"]) == 1, extra
+        err = capsys.readouterr().err
+        assert "INKLING-REPEAT" in err and word in err and started == []
+    (out / "RUN.json").write_text(json.dumps({**plain, "effort": "low"}))
+    assert rp.main(["generate", out.name, "--bus", "bus-a"]) == 0 and len(started) == 1
