@@ -704,8 +704,10 @@ def record(rep: dict, run: dict, pass_metas: list[dict]) -> dict:
     m0 = pass_metas[0]
     return {"kind": "codebench", "run": rep["run"], "engine": rep["engine"], "build_caveat": rep["build_caveat"],
             "bench": rep["bench"], "snapshot": rep["snapshot"], "excluded": rep["excluded"], "base": m0["base"],
-            "server": {k: m0["server"][k] for k in ("version", "build_info", "context", "flags", "cache_off_flags",
-                                                    "seed")},
+            # A pass keeps the config's server table, whose context is the thinking-off one. The server
+            # of a thinking-on pass ran at the larger one (server_config), which the pass has under thinking.
+            "server": {**{k: m0["server"][k] for k in ("version", "build_info", "context", "flags", "cache_off_flags",
+                                                       "seed")}, "context": m0["thinking"]["context"]},
             "decode": m0["decode"], "thinking": m0["thinking"], "prompt": m0["prompt"],
             "cards": [[{"card": c["card"], "bus": c["bus"],
                         "identity": {k: v for k, v in (c.get("identity") or {}).items() if k != "serial"} or None,
