@@ -398,6 +398,12 @@ def sample_rows(path: Path, n: int, seed: int) -> list[dict]:
     return rows
 
 
+def state_dir() -> Path:
+    """The state folder, read as vllm-serve/serve.py reads it: the serve record is written there."""
+    state = Path(os.environ.get("WEAVER_TRAIN_STATE_DIR") or REPO / "var")
+    return state if state.is_absolute() else REPO / state
+
+
 async def main_async(a) -> int:
     import httpx
 
@@ -415,7 +421,7 @@ async def main_async(a) -> int:
 
     out = Path(a.out) / a.run_id
     out.mkdir(parents=True, exist_ok=False)
-    serve = sorted((REPO / "var" / "vllm").glob("serve-*.json"))
+    serve = sorted((state_dir() / "vllm").glob("serve-*.json"))
     run = {
         "kind": "ste-conversion", "engine": "vllm", "run_id": a.run_id,
         "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
