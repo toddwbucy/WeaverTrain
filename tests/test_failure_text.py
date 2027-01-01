@@ -30,7 +30,7 @@ def test_runner_notes_the_traceback_and_reports_as_before(tmp_path, capsys):
     program = tmp_path / "program.py"
     program.write_text(ft.runner_text().format(call="f()", nonce="N"), encoding="utf-8")
     import subprocess
-    r = subprocess.run([sys.executable, "-I", "-B", str(program)], cwd=tmp_path, capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-I", "-B", str(program)], cwd=tmp_path, capture_output=True, text=True, input="N\n")
     assert (r.returncode, r.stdout, r.stderr) == (4, "\nN:error:ZeroDivisionError\n", "")
     note = (tmp_path / ft.NOTE).read_text(encoding="utf-8")
     assert "ZeroDivisionError: division by zero" in note and '"where": "runner"' in note
@@ -81,7 +81,7 @@ def test_line_the_test_begins_at_is_the_line_a_traceback_gives(tmp_path):
         for name, text in program.items():
             runner = ft.runner_text().format(call="pass", nonce="N") if name == "program.py" else text
             (work / name).write_text(runner, encoding="utf-8")   # as the sandbox writes them
-        r = subprocess.run([sys.executable, "-I", "-B", "program.py"], cwd=work, capture_output=True, text=True)
+        r = subprocess.run([sys.executable, "-I", "-B", "program.py"], cwd=work, capture_output=True, text=True, input="N\n")
         assert r.stdout == "\nN:error:ValueError\n"
         lines = re.findall(r'File \\"solution.py\\", line (\d+)', (work / ft.NOTE).read_text(encoding="utf-8"))
         assert lines == [str(program.test_first_line)], body

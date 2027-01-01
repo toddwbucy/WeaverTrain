@@ -3,7 +3,7 @@
 The program runs as
 
     unshare -r -n -m -p -f -i -u --mount-proc --kill-child
-        /usr/bin/python3 -I sandbox_init.py WORK --ro PREFIX --ro BASE_PREFIX [--link LINK]... --
+        /usr/bin/python3 -I sandbox_init.py WORK --word FD --ro PREFIX --ro BASE_PREFIX [--link LINK]... --
         setpriv (every capability dropped, for good) --
         prlimit --as --cpu (soft:soft+5) --nproc --fsize --nofile --core=0 --  PYTHON -I -B program.py
 
@@ -12,16 +12,25 @@ nothing else: the folder (the one place that can be written), the interpreter's 
 prefix and its base prefix, read-only, with the links they are reached through), the system's
 programs and libraries, and a private /tmp and /dev/shm. Nothing else of the host's file system is there. The environment is empty but PATH,
 HOME (the folder), TMPDIR (the private /tmp), LANG, PYTHONHASHSEED=0, one BLAS thread and no
-visible GPU. stdin is empty; stdout and stderr go to files in the folder (capped by the file-size
-limit) and only their tails are kept. A program past the wall-clock cap is killed with its whole
-process group. The folder is deleted afterwards.
+visible GPU. stdin is empty for the code under test; stdout and stderr go to files in the folder
+(capped by the file-size limit) and only their tails are kept. A program past the wall-clock cap is
+killed with its whole process group. The folder is deleted afterwards.
 
 The folder holds two files. solution.py is the program under test: the code, then the test.
 program.py is the runner. It executes solution.py as a module named __cb_solution__, never as
 __main__, so a solution's own `if __name__ == "__main__":` block does not run. Then it executes
 the call in that module. Every exception from either step is caught, and the runner reports
-through a sentinel line that carries a nonce the program cannot know in advance:
-<nonce>:pass, <nonce>:fail (an AssertionError), <nonce>:error:<type>.
+through a sentinel line that carries a nonce: <nonce>:pass, <nonce>:fail (an AssertionError),
+<nonce>:error:<type>.
+
+Two things come from outside the program's reach. The nonce stands in no file, argument or
+variable of the environment: the runner reads it from stdin before the code under test runs, and
+then puts /dev/null in stdin's place. And how the run ended is the word of the sandbox's first
+process, on a file of its own that the program never holds (sandbox_init.py): "refused", or the
+exit status. A program that ends with status 9 by itself is therefore exit:9, and no word at all
+is a fault of the sandbox, which stops the scoring. One limit stays: the code under test and its
+test run in the runner's process, so code that searches that process's memory can find the nonce
+and print a pass. Nothing outside that process tells the two apart.
 """
 
 from __future__ import annotations
@@ -38,7 +47,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 INIT = HERE / "sandbox_init.py"
 SYSTEM_PYTHON = "/usr/bin/python3"
-SANDBOX_REFUSED = 9
 TAIL = 2000
 # The program is root of its user namespace, and with that namespace's capabilities it could undo
 # the read-only mounts (found 2026-12-19: `mount -o remount,bind,rw` wrote on the host). So it runs
@@ -48,9 +56,14 @@ DROP_CAPS = ["/usr/bin/setpriv", "--no-new-privs",
              "--securebits=+noroot,+noroot_locked,+no_setuid_fixup,+no_setuid_fixup_locked,+keep_caps_locked",
              "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all", "--"]
 
-RUNNER = """import sys as _cb_sys
+RUNNER = """import os as _cb_os
+import sys as _cb_sys
 import types as _cb_types
 
+_cb_nonce = _cb_sys.stdin.readline().strip()
+_cb_fd = _cb_os.open("/dev/null", _cb_os.O_RDONLY)
+_cb_os.dup2(_cb_fd, 0)
+_cb_os.close(_cb_fd)
 _cb_m = _cb_types.ModuleType("__cb_solution__")
 _cb_m.__file__ = "solution.py"
 _cb_sys.modules["__cb_solution__"] = _cb_m
@@ -60,12 +73,12 @@ try:
     exec(compile(_cb_src, "solution.py", "exec"), _cb_m.__dict__)
     exec(compile({call!r}, "<call>", "exec"), _cb_m.__dict__)
 except AssertionError:
-    print("\\n{nonce}:fail", flush=True)
+    print("\\n" + _cb_nonce + ":fail", flush=True)
     _cb_sys.exit(3)
 except BaseException as _cb_e:
-    print("\\n{nonce}:error:" + type(_cb_e).__name__, flush=True)
+    print("\\n" + _cb_nonce + ":error:" + type(_cb_e).__name__, flush=True)
     _cb_sys.exit(4)
-print("\\n{nonce}:pass", flush=True)
+print("\\n" + _cb_nonce + ":pass", flush=True)
 """
 
 
@@ -104,10 +117,11 @@ def let_in(python: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     return folders, tuple(dict.fromkeys(outside))
 
 
-def command(limits: dict, python: str, work: Path) -> list[str]:
+def command(limits: dict, python: str, work: Path, word: int) -> list[str]:
+    """WORD is the open file on which the sandbox's first process says what it did."""
     mib = 2**20
     return ["unshare", "-r", "-n", "-m", "-p", "-f", "-i", "-u", "--mount-proc", "--kill-child",
-            SYSTEM_PYTHON, "-I", str(INIT), str(work), *(a for flag, paths in zip(("--ro", "--link"), let_in(python)) for p in paths for a in (flag, p)), "--",
+            SYSTEM_PYTHON, "-I", str(INIT), str(work), "--word", str(word), *(a for flag, paths in zip(("--ro", "--link"), let_in(python)) for p in paths for a in (flag, p)), "--",
             *DROP_CAPS,
             "/usr/bin/prlimit", f"--as={limits['address_space_mib'] * mib}", f"--cpu={limits['cpu_seconds']}:{limits['cpu_seconds'] + 5}",
             f"--nproc={limits['processes']}", f"--fsize={limits['file_size_mib'] * mib}",
@@ -131,12 +145,19 @@ def tail(path: Path) -> str:
         return f.read().decode("utf-8", errors="replace")
 
 
+def sandbox_said(said: bytes) -> tuple[str, str]:
+    """The one line of the sandbox's first process: ("refused", why), ("ended", status), or ("", the text)."""
+    text = said.decode("utf-8", errors="replace")
+    kind, _, rest = text.rstrip("\n").partition(" ")
+    if text.endswith("\n") and text.count("\n") == 1 and (kind == "refused" or (kind == "ended" and rest.isdigit())):
+        return kind, rest
+    return "", text
+
+
 def status_of(rc: int | None, out: str, nonce: str, timed_out: bool) -> str:
-    """pass, fail, error:<type>, timeout, killed:<signal>, refused, or exit:<code>."""
+    """pass, fail, error:<type>, timeout, killed:<signal>, or exit:<code>. RC is the program's own end."""
     if timed_out:
         return "timeout"
-    if rc == SANDBOX_REFUSED and nonce not in out:
-        return "refused"
     lines = [ln for ln in out.splitlines() if ln.startswith(nonce + ":")]
     if lines:
         word = lines[-1][len(nonce) + 1:]
@@ -161,20 +182,44 @@ def run(program: dict[str, str], limits: dict, python: str, root: Path, nonce: s
             (work / fname).write_text(text, encoding="utf-8")
         t0 = time.time()
         timed_out = False
-        with open(work / "stdout", "wb") as so, open(work / "stderr", "wb") as se:
-            proc = subprocess.Popen(command(limits, python, work), env=environment(work, extra_env), stdin=subprocess.DEVNULL,
-                                    stdout=so, stderr=se, start_new_session=True)
+        heard, word = os.pipe()
+        try:
+            with open(work / "stdout", "wb") as so, open(work / "stderr", "wb") as se:
+                proc = subprocess.Popen(command(limits, python, work, word), env=environment(work, extra_env),
+                                        stdin=subprocess.PIPE, stdout=so, stderr=se, start_new_session=True, pass_fds=(word,))
+                os.close(word)
+                word = None
+                try:  # the nonce, for the runner alone; a sandbox that ended already is seen below
+                    proc.stdin.write(nonce.encode() + b"\n")
+                    proc.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    rc = proc.wait(timeout=limits["wall_seconds"])
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    rc = proc.wait()
+            os.set_blocking(heard, False)
             try:
-                rc = proc.wait(timeout=limits["wall_seconds"])
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                os.killpg(proc.pid, signal.SIGKILL)
-                rc = proc.wait()
+                said = os.read(heard, 4096)
+            except BlockingIOError:
+                said = b""
+        finally:
+            for fd in (heard, word):
+                if fd is not None:
+                    os.close(fd)
         seconds = round(time.time() - t0, 3)
         out, err = tail(work / "stdout"), tail(work / "stderr")
+        if not timed_out:
+            kind, rest = sandbox_said(said)
+            if kind == "refused":
+                raise SandboxError(f"CB-SANDBOX refused to run: {rest[-300:]}")
+            if kind != "ended":
+                raise SandboxError(f"CB-SANDBOX did not start the program, or did not say how it ended (status {rc}): "
+                                   f"{(rest or err).strip()[-300:]}")
+            rc = int(rest)
         status = status_of(rc, out, nonce, timed_out)
-        if status == "refused":
-            raise SandboxError(f"CB-SANDBOX refused to run: {err.strip()[-300:]}")
         return {"status": status, "returncode": rc, "seconds": seconds,
                 "stdout_tail": out.replace(nonce, "<nonce>"), "stderr_tail": err}
     finally:
@@ -184,5 +229,6 @@ def run(program: dict[str, str], limits: dict, python: str, root: Path, nonce: s
 
 
 def program_text(body: str, test: str, call: str, nonce: str) -> dict[str, str]:
-    """The folder's two files: solution.py (the code, then the test) and program.py (the runner)."""
-    return {"solution.py": f"{body}\n\n{test}\n", "program.py": RUNNER.format(call=call, nonce=nonce)}
+    """The folder's two files: solution.py (the code, then the test) and program.py (the runner).
+    NONCE is written into neither: run() hands it to the runner."""
+    return {"solution.py": f"{body}\n\n{test}\n", "program.py": RUNNER.format(call=call)}

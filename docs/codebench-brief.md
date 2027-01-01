@@ -172,7 +172,10 @@ The rule used is recorded per task, and every raw reply is kept.
   the effect EvalPlus's sanitizer has. Then it runs the call, `check(<entry point>)`, in that
   module.
 - **The verdict:** any exception from either step is caught, and the runner prints a sentinel
-  line. The sentinel carries a nonce drawn after generation, so a program cannot fake it.
+  line. The sentinel carries a nonce drawn after generation. The nonce stands in no file, argument
+  or variable that the program can read: the runner gets it on stdin before the reply's code runs.
+- **One limit stays.** The reply's code and the test run in the runner's process. Code that
+  searches that process's memory can find the nonce and print a pass.
 
 **CB-SCORE.** **This is our own executor, not the official EvalPlus one.** Its numbers are compared
 only with our own later runs on the same snapshot, never with published EvalPlus scores.
@@ -207,6 +210,9 @@ host-name namespace.
   - The sandbox refuses to run if the mounts are not exactly the expected ones, if any mount but the
     folder, `/tmp`, `/dev/shm` and the device files is writable, if the root holds a name that is not
     expected, or if a write probe outside the folder works.
+  - The sandbox's first process says how a run ended, on a file that the program never holds: a
+    refusal, or the program's exit status. A refusal stops the scoring, and so does a sandbox that
+    says nothing. A program that ends with status 9 by itself gets `exit:9`.
 - **Limits** (`prlimit`):
   - 4 GiB of address space;
   - 60 s of CPU (soft; the hard limit is 65 s);

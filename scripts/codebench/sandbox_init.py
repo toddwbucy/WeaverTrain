@@ -1,6 +1,6 @@
 """CB-SANDBOX, inside the namespaces: build a root that holds only what is let in, then run the command.
 
-    unshare -r -n -m -p -f -i -u --mount-proc --kill-child python3 -I sandbox_init.py WORKDIR [--ro DIR]... [--link LINK]... -- CMD...
+    unshare -r -n -m -p -f -i -u --mount-proc --kill-child python3 -I sandbox_init.py WORKDIR [--word FD] [--ro DIR]... [--link LINK]... -- CMD...
 
 It runs as root of a new user namespace, with no network and with its own mounts, PIDs, IPC and
 host name. It does not hide parts of the host's file system. It makes a new, empty root and puts
@@ -23,12 +23,18 @@ and the device files is read-only; the root holds the expected names and no othe
 fails in every other mount point, in /, /usr, /etc and WORKDIR's parent; a write in WORKDIR works.
 Any miss exits 9 (SANDBOX_REFUSED) and runs nothing.
 
+What this process did, it says on the open file --word FD, in one line: "refused WHY", or "ended N"
+with CMD's exit status (128 + the number of a signal that ended it). CMD never holds that file: it
+is closed before CMD starts, and CMD runs without the capabilities that it would need to reach into
+this process. So the starter knows a refusal from an exit status 9 that a program chose itself.
+
 Standard library only: it runs under the system python, before any program code.
 """
 
 from __future__ import annotations
 
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -50,8 +56,17 @@ HOSTNAME = "sandbox"
 OLD = ".cb-old-root"
 
 
+WORD: int | None = None  # the open file on which this process says what it did
+
+
+def say(word: str) -> None:
+    if WORD is not None:
+        os.write(WORD, (word.replace("\n", " ")[:400] + "\n").encode("utf-8", errors="replace"))
+
+
 def refuse(msg: str) -> None:
     sys.stderr.write(f"CB-SANDBOX refused: {msg}\n")
+    say(f"refused {msg}")
     sys.exit(SANDBOX_REFUSED)
 
 
@@ -251,20 +266,34 @@ def check(work: str, want: dict) -> None:
         refuse(f"no write in {work}: {e}")
 
 
-def arguments(argv: list[str]) -> tuple[str, list[str], list[str], list[str]]:
-    usage = "usage: sandbox_init.py WORKDIR [--ro DIR]... [--link LINK]... -- CMD..."
+def arguments(argv: list[str]) -> tuple[str, list[str], list[str], list[str], int | None]:
+    usage = "usage: sandbox_init.py WORKDIR [--word FD] [--ro DIR]... [--link LINK]... -- CMD..."
     if "--" not in argv or argv[0] == "--":
         refuse(usage)
     cut = argv.index("--")
     head, cmd = argv[1:cut], argv[cut + 1:]
-    if not cmd or len(head) % 2 or any(flag not in ("--ro", "--link") for flag in head[::2]):
+    if not cmd or len(head) % 2 or any(flag not in ("--ro", "--link", "--word") for flag in head[::2]):
         refuse(usage)
     pairs = list(zip(head[::2], head[1::2]))
-    return argv[0], [p for f, p in pairs if f == "--ro"], [p for f, p in pairs if f == "--link"], cmd
+    word = [p for f, p in pairs if f == "--word"]
+    if len(word) > 1 or not all(p.isdigit() for p in word):
+        refuse(usage)
+    return (argv[0], [p for f, p in pairs if f == "--ro"], [p for f, p in pairs if f == "--link"], cmd,
+            int(word[0]) if word else None)
 
 
 def main(argv: list[str]) -> None:
-    work, ro, linked, cmd = arguments(argv)
+    global WORD
+    work, ro, linked, cmd, word = arguments(argv)
+    if word is not None:
+        try:
+            os.set_inheritable(word, False)
+        except OSError as e:
+            refuse(f"the file for the sandbox's word is not open: {e}")
+        WORD = word
+    # Python's own handler for SIGINT would let the program end this process with a signal. With the
+    # default action, the kernel drops every signal that a process of the namespace sends to its init.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     work = os.path.realpath(work)
     if not os.path.isdir(work):
         refuse(f"{work} is not a directory")
@@ -289,6 +318,8 @@ def main(argv: list[str]) -> None:
     pid = os.fork()
     if pid == 0:
         try:
+            if WORD is not None:
+                os.close(WORD)
             os.execv(cmd[0], cmd)
         finally:
             os._exit(127)
@@ -298,9 +329,9 @@ def main(argv: list[str]) -> None:
             break
         except InterruptedError:
             continue
-    if os.WIFSIGNALED(status):
-        sys.exit(128 + os.WTERMSIG(status))
-    sys.exit(os.WEXITSTATUS(status))
+    code = 128 + os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status)
+    say(f"ended {code}")
+    sys.exit(code)
 
 
 if __name__ == "__main__":
