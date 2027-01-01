@@ -7,6 +7,17 @@ configuration (listed at the end).
 
 ## Result
 
+**Correction, 2027-01-01.** BigCodeBench/176 is no longer scored: it looks up the names of live
+internet addresses, and a run has no network. Without it the full set has 1115 tasks.
+Configuration 5 is then 569 of 1115, 51.0% (48.1 to 54.0), and configuration 6 is 664 of 1115,
+59.6% (56.6 to 62.4). Every number below stands as it was reported, with 1116 tasks. On the
+same day all stored replies were scored a second time. Each of the six configurations gave the
+same count; one task of configuration 5 was stopped beside a task that ran out of memory, and
+passes when it runs alone. That scoring also showed a limit of scoring a reply once: a reply
+that draws random numbers of its own can pass in one scoring and fail in the next. Among the
+20,679 replies of the 67 passes that were scored again, 5 changed between the two scorings for
+that reason. None of them is in these six configurations.
+
 | # | benchmark | thinking | new-token cap | pass@1 (95% interval) | cut at the cap |
 |---|---|---|---|---|---|
 | 1 | HumanEval+ | off | 1024 | 143 / 163, 87.7% (81.8 to 91.9) | 5 |
