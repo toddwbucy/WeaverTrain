@@ -94,6 +94,11 @@ def main(argv=None) -> int:
         run = json.loads((out / "RUN.json").read_text(encoding="utf-8"))
         cb.require(a.bus and a.bus not in rec["first_pass_buses"], "INKLING-REPEAT: the repeat runs on the card that did not run the first pass")
         cb.require(a.pass_no >= 2, "INKLING-REPEAT: the repeat is a later pass")
+        # Only the run's effort is carried into the repeat. A seeded run (inkling_seeds.py) would be
+        # repeated greedy at seed 0, and a run at the large cap (inkling_cap.py) at the small cap.
+        other = [k for k in ("seed", "sampling", "cap") if k in run]
+        cb.require(not other, f"INKLING-REPEAT: {out.name} has its own {other} in its record; this program "
+                              "repeats a greedy run at the benchmark's own cap, and no other")
     except (cb.BenchError, OSError) as e:
         print(f"[inkling-repeat] FAILED: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
