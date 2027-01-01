@@ -380,7 +380,11 @@ def run_step(ctx: dict, s: dict) -> dict:
            "device_bus": engine["device_bus"], "model_mib": engine["model_mib"], "lora_mib": engine["lora_mib"],
            "smi_peak_mib": peak.peak, "seconds": round(time.time() - t0, 1), "commit": ctx["code"]["commit"],
            "log": str(log_path), "at": cr.now()}
-    if engine["device_bus"] is not None and cr.norm_bus(engine["device_bus"]) != cr.norm_bus(ctx["bus"]):
+    if engine["device_bus"] is None:
+        if ok:  # a step that passed has loaded the model, and the load names the card
+            rec["verdict"] = "stop"
+            rec["error"] = "BR-CARD: the engine's log does not show its card"
+    elif cr.norm_bus(engine["device_bus"]) != cr.norm_bus(ctx["bus"]):
         rec["verdict"] = "stop"
         rec["error"] = f"BR-CARD: the engine ran on {engine['device_bus']}, not {ctx['bus']}"
     return rec
@@ -396,18 +400,27 @@ def run(name: str, build_dir: Path, prompts_dir: Path, out: Path, watch_log: Pat
     for item in pr["prompts"] + [pr["to_ste"]]:
         require(hashlib.sha256((prompts_dir / item["file"]).read_bytes()).hexdigest() == item["sha256"],
                 f"BR-PROMPTS: {item['file']} changed")
+    prompts_sha = cr.sha256_file(prompts_dir / "prompts.json")  # it pins each prompt file (BR-PROMPTS above)
     steps = plan(name)
     if resume:
         require((out / "run.json").exists(), f"BR-RECORD: --resume needs an existing run in {out}")
         rec = json.loads((out / "run.json").read_text())
         require(rec["plan"] == name and rec["build"]["binary_sha256"] == b["binary_sha256"],
                 "BR-RECORD: --resume names another plan or build")
+        # One run.json holds the steps of one set of inputs: the prompts, the model and the adapter.
+        began = rec["prompts"]
+        same = (began["sha256"] == prompts_sha if "sha256" in began else  # a record from before 2027-01-01
+                began["run_id"] == pr["run_id"] and Path(began["dir"]).resolve() == prompts_dir.resolve())
+        require(same, "BR-RECORD: --resume names other prompts than the run began with")
+        for what in ("model", "lora"):
+            require(cr.sha256_file(Path(rec[what]["path"])) == rec[what]["sha256"],
+                    f"BR-RECORD: the {what} file changed since the run began")
     else:
         out = new_dir(out)
         (out / "logs").mkdir()
         (out / "records").mkdir()
         model, lora = Path(env("WEAVER_TRAIN_BATCH_MODEL")), Path(env("WEAVER_TRAIN_BATCH_LORA"))
-        rec = {"plan": name, "build": b, "code": code, "prompts": {"dir": str(prompts_dir), "run_id": pr["run_id"]},
+        rec = {"plan": name, "build": b, "code": code, "prompts": {"dir": str(prompts_dir), "run_id": pr["run_id"], "sha256": prompts_sha},
                "model": {"path": str(model), "sha256": cr.sha256_file(model)},
                "lora": {"path": str(lora), "sha256": cr.sha256_file(lora)},
                "bus": env("WEAVER_TRAIN_BATCH_GPU_BUS"), "started_at": cr.now()}

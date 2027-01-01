@@ -203,6 +203,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--expected-hash")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
+    if bool(a.adapter_name) != bool(a.adapter_hash):
+        # Half an adapter is no adapter in the record: a trained run would be recorded as untrained.
+        print("refused: --adapter-name and --adapter-hash go together; give both or neither", file=sys.stderr)
+        return 1
     adapter = {"name": a.adapter_name, "tree_hash": a.adapter_hash} if a.adapter_hash else None
     try:
         recs = run_bench(a.snapshot_dir, a.manifest, load_runner(a.runner),

@@ -116,7 +116,7 @@ class FileEntry:
 
 @dataclass
 class TreeManifest:
-    kind: str  # "model" | "snapshot" | "derived"
+    kind: str  # what the tree is, named by its writer: "model", "source", "snapshot", "dataset", "store", ...
     name: str
     files: list[FileEntry]
     source: dict = field(default_factory=dict)  # e.g. {"repo_id": ..., "revision": ...}

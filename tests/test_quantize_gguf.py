@@ -363,6 +363,25 @@ def test_q8_0_bound_accepts_a_correct_quantization_and_finds_faults():
     assert not gc.q8_0_bound(x[:8], raw)["ok"]  # block count differs
 
 
+def test_q8_0_bound_refuses_a_scale_or_a_reference_value_that_is_no_number():
+    """Every comparison with NaN is false, so "more than the limit" let such a block through."""
+    rng = np.random.default_rng(1)
+    x = (rng.standard_normal((4, 64)) * 0.02).astype(np.float32)
+    raw = reference_q8_0(x).reshape(-1)
+    assert gc.q8_0_bound(x, raw)["ok"]
+    for bad in (np.nan, np.inf, -np.inf):
+        stored = raw.copy().reshape(-1, 34)
+        stored[2, :2] = np.array([np.float16(bad)]).view(np.uint8)
+        result = gc.q8_0_bound(x, stored.reshape(-1))
+        assert not result["ok"] and result["bad_scales"] == 1, (bad, result)
+        if np.isnan(bad):  # with an infinite scale the values' own limit is infinite: the scale count says it
+            assert result["bad_values"] == 32, result
+    broken = x.copy()
+    broken[1, 5] = np.nan
+    result = gc.q8_0_bound(broken, raw)
+    assert not result["ok"] and result["bad_scales"] == 1 and result["bad_values"] == 32, result
+
+
 class StubGguf:
     """gguf-py's Q8_0 entry point, backed by the reference quantizer above."""
     class GGMLQuantizationType:
