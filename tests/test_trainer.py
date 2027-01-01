@@ -387,6 +387,18 @@ def test_train_stop_records_failures_without_retry(
     assert not (out / "adapter").exists()
 
 
+def test_the_coverage_check_refuses_a_target_that_is_absent_or_not_adapted():
+    """A requested target that the model does not hold, or that LoRA left out in part, stops the run."""
+    full = {"q_proj": {"present": 4, "adapted": 4}, "in_proj": {"present": 2, "adapted": 2}}
+    trainer.check_coverage(full)
+    with pytest.raises(trainer.TargetCoverageError, match=r"not found in the model: \['out_proj'\]"):
+        trainer.check_coverage({**full, "out_proj": {"present": 0, "adapted": 0}})
+    with pytest.raises(trainer.TargetCoverageError, match="not attached to every requested module.*in_proj 1/2"):
+        trainer.check_coverage({**full, "in_proj": {"present": 2, "adapted": 1}})
+    with pytest.raises(trainer.TargetCoverageError, match="in_proj 0/2"):
+        trainer.check_coverage({**full, "in_proj": {"present": 2, "adapted": 0}})
+
+
 @pytest.mark.parametrize("value", [float("nan"), float("inf")])
 def test_train_stop_checks_loss_before_backward(value, monkeypatch):
     """TRAIN-STOP: a non-finite microbatch cannot reach backward or an optimizer step."""

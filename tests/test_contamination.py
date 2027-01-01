@@ -94,8 +94,18 @@ def test_a_key_after_a_backslash_that_is_no_escape_is_found(tmp_path):
 
 
 def test_a_longer_id_or_commit_is_still_no_match(tmp_path):
-    near = {"n1": "xacme__widget-42 and acme__widget-421", "n2": "a" * 41, "n3": "the path C:\\new\\" + "c" * 40}
+    near = {"n1": "xacme__widget-42 and acme__widget-421", "n2": "a" * 41, "n3": "the path C:\\new\\" + "a" * 41,
+            "n4": "the path C:\\new\\xacme__widget-42"}
     assert contamination.match([SWE_TASK], read_back(tmp_path, near))["hits"] == []
+
+
+def test_a_backslash_and_an_escape_letter_in_a_path_are_taken_for_a_break(tmp_path):
+    """The chosen side. "C:\\f" and the commit reads the same as a form feed that JSON in a string kept as two
+    letters, so the filter takes it for one: a clean example with such a path is dropped, and no key is lost."""
+    paths = {"commit": "C:\\f" + "a" * 40, "id": "C:\\tmp\\nacme__widget-42"}
+    out = contamination.match([SWE_TASK], read_back(tmp_path, paths))
+    assert {h["uuid"]: h["keys"] for h in out["hits"]} == {"commit": ["base_commit"], "id": ["instance_id"]}
+    assert out["drop"] == ["commit", "id"]
 
 
 def test_the_text_searched_holds_every_string_of_the_example():

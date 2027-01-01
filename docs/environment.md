@@ -113,7 +113,10 @@ The trainer checks coverage after attaching LoRA and raises `TargetCoverageError
 before any training step if a requested target exists but was not adapted.
 The hybrid Granite of this table was retired on 2026-10-31, and the targets were decided
 afterwards (`docs/decisions.md`): `q/k/v/o_proj` plus Mamba `in_proj`, no expert
-adapters. The refusal is tested in `tests/test_granite_contracts.py`.
+adapters. The refusal has a test of its own,
+`tests/test_trainer.py::test_the_coverage_check_refuses_a_target_that_is_absent_or_not_adapted`.
+`tests/test_granite_contracts.py` tests another refusal with the same error: the guard of
+the dense Granite's seven targets.
 
 **fp32 adapter weights.** The LoRA A/B matrices are saved in fp32 while the base model
 stays bf16. This is PEFT's default, not a precision change to the reference model.

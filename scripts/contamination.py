@@ -59,6 +59,10 @@ INSTANCE = re.compile(r"(?<![\w.-])[\w.-]+__[\w.-]+-\d+")
 GHREF = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/(\d+)", re.I)
 # A line break, tab or the like that is still written as an escape after decoding: one or more
 # backslashes and the letter. It stands in JSON that an example keeps inside a string.
+# A backslash and one of these letters in a path ("C:\f" and then 40 hex digits) reads the same, and
+# is taken for a break as well. That can only add a hit: the example is dropped from training, and
+# no key is lost. To decode only strings that parse as JSON would lose a key in a piece of JSON
+# that does not parse (a cut tool output, JSON in a log line), which is the worse side for a filter.
 ESCAPE = re.compile(r"\\+[nrtfvb]")
 
 
