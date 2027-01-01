@@ -977,3 +977,51 @@ def test_a_server_that_is_ready_and_then_refused_is_stopped(tmp_path, monkeypatc
             if p.poll() is None:
                 p.kill()
                 p.wait()
+
+
+@pytest.mark.parametrize("sets", [["heldot"], ["heldout", "heldot"], ["reverse_heldout"]])
+def test_a_set_that_no_row_of_the_sample_carries_is_refused_before_a_run_is_written(world, sets):
+    """A misspelt set made a run with no row in it, and such a run could be stepped to "completed" with nothing
+    judged. Beside a right name the misspelt one was passed over, and the run was shorter than asked."""
+    db, cfg = world["db"], world["cfg"]
+    with pytest.raises(grader.GraderError, match="GRADER-PASS: no row of the sample is in the set"):
+        grader.new_run(db, cfg, adapter=None, sets=sets, hops=0, reverse=False, cache=False)
+    assert st.rows(db, "runs") == [] and st.rows(db, "bounce") == []
+
+
+def stage_two_runs(w, forward_sets: dict) -> dict:
+    """The stage-two adapters with a reverse run each, and the forward runs that FORWARD_SETS names."""
+    db, cfg = w["db"], w["cfg"]
+    forward_stage(w)
+    grader.pick_forward(db, cfg)
+    pool = run_all(w, adapter="new-epoch-1", sets=["reverse_pool"])
+    cfg["reverse"]["heldout_count"] = 1
+    grader.reverse_pairs(db, cfg, pool)
+    grader.add_handover(db, cfg, stage_two_handover(w))
+    runs = {}
+    for name, all_sets in forward_sets.items():
+        runs[name] = [run_all(w, adapter=name, sets=sets) for sets in all_sets]
+        rev = grader.new_run(db, cfg, adapter=name, sets=None, hops=0, reverse=True, cache=False)
+        while grader.step(db, cfg, rev, rows=None, logdir=w["tmp"]).get("status") != "completed":
+            pass
+    return runs
+
+
+def test_the_stage_two_pick_takes_no_forward_run_without_heldout(world):
+    """The forward pick counts a forward run only when heldout is among its sets. The stage-two pick did not ask:
+    a forward run on another set became the epoch's forward run, with 0 accepted held-out rows, and the epoch was
+    compared with that 0."""
+    db, cfg = world["db"], world["cfg"]
+    stage_two_runs(world, {"two-epoch-1": [["training_sample"]], "two-epoch-2": [["heldout", "training_sample"]]})
+    with pytest.raises(grader.GraderError, match="GRADER-STAGE-TWO: two-epoch-1 lacks a run"):
+        grader.pick_stage_two(db, cfg)
+    assert st.result(db, "stage_two_pick") is None
+
+
+def test_the_stage_two_pick_passes_over_a_forward_run_on_another_set_as_the_forward_pick_does(world):
+    db, cfg = world["db"], world["cfg"]
+    both = [["training_sample"], ["heldout", "training_sample"]]
+    runs = stage_two_runs(world, {"two-epoch-1": both, "two-epoch-2": both})
+    rec = grader.pick_stage_two(db, cfg)
+    assert {c["adapter"]: c["forward_run"] for c in rec["candidates"]} == {name: ids[1] for name, ids in runs.items()}
+    assert all(c["forward_accepted"] > 0 for c in rec["candidates"])
