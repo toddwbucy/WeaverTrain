@@ -168,3 +168,42 @@ def test_full_prefill_tests_every_step_with_the_whole_window(monkeypatch):
     calls.clear()
     out = cr.fit_series({}, cr.SERIES[3], full=False)
     assert [m for m, _, _ in calls].count("confirm") == 1 and out["method"] == "qm-fit"
+
+
+# ---------------------------------------------------------------------- one probe, with a stand-in engine
+ENGINE = """#!/usr/bin/env python3
+import json, sys
+print({line!r}, file=sys.stderr)
+print(json.dumps({{"status": {status!r}}}))
+sys.exit({code})
+"""
+DEVICE = "llama_model_load_from_file_impl: using device CUDA0 (NVIDIA RTX A6000) ({bus}) - 48291 MiB free"
+
+
+def one_probe(tmp_path, monkeypatch, line, status="ok", code=0):
+    binary = tmp_path / "room"
+    binary.write_text(ENGINE.format(line=line, status=status, code=code))
+    binary.chmod(0o755)
+    (tmp_path / "logs").mkdir(exist_ok=True)
+    monkeypatch.setattr(cr, "check_card", lambda bus: 1)
+    monkeypatch.setattr(cr.Peak, "run", lambda self: None)
+    ctx = {"binary": str(binary), "model": "m.gguf", "lora": "l.gguf", "text": tmp_path / "t.txt", "out": tmp_path,
+           "bus": "0000:02:00.0", "code": {"commit": "c"}}
+    return cr.probe(ctx, contexts=1, size=4096, cache="f16", mode="make", adapter=False, tag="p")
+
+
+def test_a_probe_that_passes_shows_its_card_in_the_log(tmp_path, monkeypatch):
+    """With no "using device" line the card check was skipped, and the probe passed on a card that nobody saw."""
+    rec = one_probe(tmp_path, monkeypatch, DEVICE.format(bus="0000:02:00.0"))
+    assert rec["verdict"] == "pass" and rec["engine"]["device_bus"] == "0000:02:00.0"
+    with pytest.raises(cr.RoomError, match="CR-CARD: the engine ran on 0000:01:00.0"):
+        one_probe(tmp_path, monkeypatch, DEVICE.format(bus="0000:01:00.0"))
+    with pytest.raises(cr.RoomError, match="CR-CARD: the engine's log does not show its card"):
+        one_probe(tmp_path, monkeypatch, "no such line")
+    rows = [json.loads(ln) for ln in (tmp_path / "records.jsonl").read_text().splitlines()]
+    assert len(rows) == 3 and rows[2]["engine"]["device_bus"] is None      # the record of the refused probe stays
+
+
+def test_a_probe_that_ends_for_memory_before_the_card_is_named_is_still_a_no(tmp_path, monkeypatch):
+    rec = one_probe(tmp_path, monkeypatch, cr.MEMORY_MARKERS[0], status="failed", code=1)
+    assert rec["verdict"] == "memory" and rec["engine"]["device_bus"] is None
