@@ -537,7 +537,7 @@ Do not replace the record of the failure with a successful record.
 Record whether the seed check and joint token check are complete.
 Keep their later results in a different record.
 
-Use a new deposit in `weaver-testing/` with a README and `SHA256SUMS`.
+Use a new deposit on the shared bulk store with a README and `SHA256SUMS`.
 Keep inputs, accepted pairs, repair records, plans, outputs, adapters and logs outside
 git.
 The repository report contains measurements, limits and hashes only.
@@ -720,6 +720,7 @@ The operator [approved the folded file][prompt-review] on 2026-11-03.
 Its source is [WeaverAgent PR 448][workflow] at
 `80bc9bf30a277f86b7e1ebc565102c874ee64919`.
 The file is `docs/crates/weaver-harness/Loops/ste-conversion-prompt.txt`.
+On WeaverAgent's main it is at `docs/crates/weaver-coordinator/Loops/` since 2026-12-29, with the same bytes.
 It has 47,214 UTF-8 bytes, with the final LF.
 The `folded_prompt` value is a data pin. It adds no code dependency.
 Do not commit the file in this repository.

@@ -14,7 +14,8 @@ weaver_train.bench verifies). The build is deterministic: the same pinned source
 always produces the same tree hash. So:
 
   * no manifest yet           -> build, write manifest, make read-only
-  * manifest, stamp valid     -> skip
+  * manifest, stamp valid     -> skip, after SNAPSHOT.json is compared with what the config
+                                 asks now (source, filter, date, description, caveats)
   * manifest, no valid stamp  -> rebuild in a scratch dir and require the identical
                                  tree hash, then verify the stored copy against it
 
@@ -98,22 +99,27 @@ def collect(spec: dict, src_root: Path, src_manifest: mf.TreeManifest) -> tuple[
     return [tasks[k] for k in sorted(tasks)], stats
 
 
-def write_snapshot(dest: Path, name: str, spec: dict, src_name: str, src_spec: dict,
-                   src_manifest: mf.TreeManifest, tasks: list[dict], stats: dict) -> None:
-    dest.mkdir(parents=True)
-    with open(dest / "tasks.jsonl", "w") as f:
-        for t in tasks:
-            f.write(json.dumps(t, sort_keys=True, default=str, ensure_ascii=False) + "\n")
-    prov = {
+def asked(name: str, spec: dict, src_name: str, src_spec: dict, src_manifest: mf.TreeManifest) -> dict:
+    """What the config asks of a snapshot: SNAPSHOT.json without the counts."""
+    return {
         "name": name,
         "frozen_on": spec["frozen_on"],
         "description": spec.get("description", ""),
         "source": {"name": src_name, "repo_id": src_spec["repo_id"], "revision": src_spec["revision"],
                    "tree_hash": src_manifest.tree_hash},
         "filter": {k: spec[k] for k in ("files", "date_field", "created_at_min") if k in spec},
-        "counts": {k: v for k, v in stats.items() if k != "files"},
         "caveats": spec.get("caveats", []),
     }
+
+
+def write_snapshot(dest: Path, name: str, spec: dict, src_name: str, src_spec: dict,
+                   src_manifest: mf.TreeManifest, tasks: list[dict], stats: dict) -> None:
+    dest.mkdir(parents=True)
+    with open(dest / "tasks.jsonl", "w") as f:
+        for t in tasks:
+            f.write(json.dumps(t, sort_keys=True, default=str, ensure_ascii=False) + "\n")
+    prov = {**asked(name, spec, src_name, src_spec, src_manifest),
+            "counts": {k: v for k, v in stats.items() if k != "files"}}
     (dest / "SNAPSHOT.json").write_text(json.dumps(prov, indent=2, sort_keys=True) + "\n")
 
 
@@ -130,6 +136,14 @@ def build_one(name: str, spec: dict, sources: dict, state_dir: Path, rehash: boo
     if mpath.exists():
         m = mf.load_tree(mpath)
         if not rehash and stamp_valid(state_dir, sname, "store", dest, m):
+            # The stamp says that the stored files are the frozen ones. It does not say that the
+            # config still asks for them: compare what was frozen with what is asked now.
+            frozen = json.loads((dest / "SNAPSHOT.json").read_text())
+            now = json.loads(json.dumps(asked(name, spec, src_name, src_spec, src_manifest)))
+            other = sorted(k for k in now if frozen.get(k) != now[k])
+            if other:
+                raise SnapshotError(f"{name}: the config asks another {other} than the frozen snapshot holds; "
+                                    "a different selection is a new snapshot with a new name")
             log(f"{name}: verified earlier, files unchanged -> skip")
             return
 

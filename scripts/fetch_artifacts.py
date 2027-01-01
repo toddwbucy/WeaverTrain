@@ -253,10 +253,16 @@ def stage_store(name: str, spec: dict, store: Path, state_dir: Path, rehash: boo
             log(f"{name}: store verified earlier, files unchanged -> skip")
             return
         want = {f.path: f.size for f in m.files}
-        present = root.is_dir() and all((root / p).is_file() and (root / p).stat().st_size == s
-                                        for p, s in want.items())
+        present = root.is_dir() and all((root / p).is_file() for p in want)
         if not present:
             download(spec, root)
+        else:
+            # Every file is there. One of another size is a changed reference artifact, and a
+            # download would write over it: stop, as the text at the head of this file says.
+            wrong = sorted(p for p, s in want.items() if (root / p).stat().st_size != s)
+            if wrong:
+                raise FetchError(f"{name}: the tree is complete but {len(wrong)} file(s) have another size than "
+                                 f"the manifest says ({', '.join(wrong[:5])}); a reference tree is not repaired")
         log(f"{name}: full sha256 check of store against {mpath.relative_to(REPO)}")
         mf.require_tree(m, root)
     else:

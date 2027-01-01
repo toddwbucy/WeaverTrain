@@ -29,8 +29,10 @@ How the weaver-train environment is built, why each version is pinned, and what
 | verify | `scripts/verify_env.py`: driver, GPUs, five kernel checks, Unsloth | it passed before for the same `environment.lock`, driver and GPU selection |
 | models | `scripts/fetch_artifacts.py --set models`: archive store, then the fast-load copy | per model and per location: stamp matches, and every file's size and mtime is unchanged |
 | benchmarks | `fetch_artifacts.py --set benchmarks`, then `build_snapshot.py` | per source / snapshot: stamp matches and files unchanged; without a stamp a snapshot is rebuilt and must reproduce its committed hash |
+| datasets | `fetch_artifacts.py --set datasets`: the entries of `config/datasets.toml` | per dataset: stamp matches and files unchanged |
+| tests | The unit suite on the stand-in model | it passed before for the same `environment.lock`, driver, GPU selection and source |
 
-Options: `--only STAGE`, `--reverify`, `--rehash`, `--update-lock`, `--skip-cache`.
+Options: `--only STAGE`, `--reverify`, `--rehash`, `--retest`, `--update-lock`, `--skip-cache`.
 
 ### Why the env stage does not use `uv sync --check`
 
@@ -109,9 +111,12 @@ regex that only accepts modules under path segments such as `self_attn`, `attent
 
 The trainer checks coverage after attaching LoRA and raises `TargetCoverageError`
 before any training step if a requested target exists but was not adapted.
-`tests/test_trainer.py::test_refuses_when_mamba_targets_are_dropped` pins the current
-behaviour. Resolving it (an explicit target regex, plain PEFT for Granite, or an
-upstream fix) is a methods decision that has not been made.
+The hybrid Granite of this table was retired on 2026-10-31, and the targets were decided
+afterwards (`docs/decisions.md`): `q/k/v/o_proj` plus Mamba `in_proj`, no expert
+adapters. The refusal has a test of its own,
+`tests/test_trainer.py::test_the_coverage_check_refuses_a_target_that_is_absent_or_not_adapted`.
+`tests/test_granite_contracts.py` tests another refusal with the same error: the guard of
+the dense Granite's seven targets.
 
 **fp32 adapter weights.** The LoRA A/B matrices are saved in fp32 while the base model
 stays bf16. This is PEFT's default, not a precision change to the reference model.
@@ -186,8 +191,8 @@ peft 0.21.2): "Module 'out_proj' is incompatible with Mamba-based models
 (model_type='nemotron_h'). Incompatible modules: {'conv1d', 'out_proj'}". PEFT raises
 this before attaching anything. The Mamba projection PEFT accepts is `in_proj`. With
 targets `q/k/v/o_proj, in_proj`, all 23 Mamba `in_proj` and all 6 of each attention
-projection are adapted. Whether a run that adapts `in_proj` only is the intended Mamba
-target set is part of the open targets decision.
+projection are adapted. That is the target set that was decided afterwards
+(`docs/decisions.md`): attention plus Mamba `in_proj`.
 
 **Granite's 32K LoRA step runs out of memory on GPU 0** (found 2026-10-31; seq 32768,
 targets `q/k/v/o_proj`, r=16, Unsloth gradient checkpointing, one AdamW step). The
