@@ -581,10 +581,47 @@ def test_the_links_on_the_way_to_an_interpreter_are_named(tmp_path):
     assert cmd[cmd.index("/w") + 1:cmd.index("--")] == want
 
 
+def test_the_root_is_changed_by_a_program_named_by_its_whole_path(monkeypatch):
+    """The sandbox's PATH is /usr/bin:/bin. Where /usr/sbin is a folder of its own, pivot_root stands
+    there, and a call by the bare name finds nothing: the sandbox then refuses every program."""
+    import os
+    import sandbox_init as si
+    ran = []
+    monkeypatch.setattr(si, "run", lambda *cmd: ran.append(cmd) or True)
+    monkeypatch.setattr(si.os, "chdir", lambda path: None)
+    monkeypatch.setattr(si.os, "rmdir", lambda path: None)
+    si.change_root()
+    monkeypatch.undo()
+    assert [os.path.basename(cmd[0]) for cmd in ran] == ["pivot_root", "umount", "mount"]
+    assert os.path.isabs(ran[0][0]) and os.access(ran[0][0], os.X_OK), ran[0]
+
+
+def test_a_system_program_is_taken_from_sbin_where_bin_does_not_hold_it(tmp_path, monkeypatch):
+    import sandbox_init as si
+    for folder in ("bin", "sbin"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "sbin" / "pivot_root").write_text("#!/bin/sh\n")
+    (tmp_path / "sbin" / "pivot_root").chmod(0o755)
+    (tmp_path / "sbin" / "no-program").write_text("")
+    (tmp_path / "sbin" / "no-program").chmod(0o644)
+    monkeypatch.setattr(si, "PROGRAM_FOLDERS", (str(tmp_path / "bin"), str(tmp_path / "sbin")))
+    assert si.system_program("pivot_root") == str(tmp_path / "sbin" / "pivot_root")
+    (tmp_path / "bin" / "pivot_root").write_text("#!/bin/sh\n")
+    (tmp_path / "bin" / "pivot_root").chmod(0o755)
+    assert si.system_program("pivot_root") == str(tmp_path / "bin" / "pivot_root")
+    for name in ("no-program", "not-there"):
+        with pytest.raises(SystemExit) as stop:
+            si.system_program(name)
+        assert stop.value.code == si.SANDBOX_REFUSED
+
+
 @needs_sandbox
 def test_an_interpreter_reached_through_a_link_runs(box):
     """An environment whose base folder is named through a link, as uv names a minor version."""
+    import sandbox_init as si
     base = Path(sys.base_prefix).resolve()
+    if any(si.under(str(base), s) or si.under(s, str(base)) for s in si.SYSTEM):
+        pytest.skip(f"the base interpreter is the system's own, in {base}: the sandbox lets the system's folders in as they are, and no link to them")
     (box / "base").symlink_to(base)
     made = subprocess.run([str(box / "base" / "bin" / "python3"), "-I", "-m", "venv", "--without-pip", str(box / "env")],
                           capture_output=True, text=True)
