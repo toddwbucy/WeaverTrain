@@ -312,3 +312,112 @@ def test_the_interpreter_is_passed_on_by_its_whole_path(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert validate_canonical.main(["--python", "tree/bin/python3.10", "--scratch", "scratch", "--baseline", "b", "--out", "o"]) == 0
     assert seen == {"probe": str(tmp_path / "tree" / "bin" / "python3.10"), "score": str(tmp_path / "tree" / "bin" / "python3.10")}
+
+
+# ------------------------------------------------------------------ a folder that cannot be listed (#114)
+import ast  # noqa: E402
+
+import closure_refusals  # noqa: E402
+import compare_base  # noqa: E402
+
+
+@pytest.fixture
+def shut_tree(tmp_path):
+    """A tree with two folders of one file each. The folder "shut" can be entered and cannot be listed."""
+    tree = tmp_path / "tree"
+    put(tree / "open" / "a.py", b"a = 1\n")
+    put(tree / "shut" / "b.py", b"b = 2\n")
+    os.chmod(tree / "shut", 0o311)
+    yield tree
+    os.chmod(tree / "shut", 0o755)
+
+
+def test_every_walk_of_a_runner_tree_tool_says_what_it_does_with_a_folder_that_it_cannot_list():
+    """os.walk passes over such a folder and says nothing, unless it is given onerror. A tool then answers for a
+    part of the tree as if it were the whole."""
+    silent = []
+    for tool in sorted(TOOLS.glob("*.py")):
+        for node in ast.walk(ast.parse(tool.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "walk"
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == "os"
+                    and not any(k.arg == "onerror" for k in node.keywords)):
+                silent.append(f"{tool.name}:{node.lineno}")
+    assert silent == []
+
+
+@not_root
+def test_the_build_stops_at_a_folder_of_a_source_that_it_cannot_list(shut_tree, tmp_path):
+    with pytest.raises(build_tree.Stop, match="cannot list .*shut"):
+        build_tree.copy_tree(str(shut_tree), str(tmp_path / "dest"), ".", "made-up", [], 1)
+
+
+@not_root
+def test_the_build_stops_at_a_bytecode_folder_that_it_cannot_list(tmp_path):
+    source = tmp_path / "source"
+    put(source / "__pycache__" / "deep" / "a.pyc", b"x")
+    os.chmod(source / "__pycache__" / "deep", 0o311)
+    try:
+        with pytest.raises(build_tree.Stop, match="cannot list .*deep"):
+            build_tree.copy_tree(str(source), str(tmp_path / "dest"), ".", "made-up", [], 1)
+    finally:
+        os.chmod(source / "__pycache__" / "deep", 0o755)
+
+
+@not_root
+def test_the_search_for_a_text_stops_at_a_folder_that_it_cannot_list(shut_tree, tmp_path):
+    (tmp_path / "lists").mkdir()
+    with pytest.raises(build_tree.Stop, match="cannot list .*shut"):
+        build_tree.scan_for(str(shut_tree), ["a text"], str(tmp_path / "lists"), 1)
+
+
+@not_root
+def test_the_inventory_of_elf_files_stops_at_a_folder_that_it_cannot_list(tmp_path):
+    tree = tmp_path / "tree"
+    put(tree / "open" / "liba.so", elf(soname="liba.so"))
+    put(tree / "shut" / "libb.so", elf(soname="libb.so"))
+    os.chmod(tree / "shut", 0o311)
+    try:
+        with pytest.raises(SystemExit, match="cannot list .*shut"):
+            elf_facts.main([str(tree)])
+    finally:
+        os.chmod(tree / "shut", 0o755)
+
+
+@not_root
+def test_the_comparison_with_the_archive_stops_at_a_folder_that_it_cannot_list(shut_tree):
+    with pytest.raises(SystemExit, match="cannot list .*shut"):
+        compare_base.installed_rows(str(shut_tree))
+
+
+@not_root
+def test_the_closure_stops_at_a_folder_that_it_cannot_list(shut_tree, tmp_path):
+    installer = put(tmp_path / "installer.py", b"TREE = 'made-up'\nDEFAULT_DIRS = {62: ()}\n")
+    with pytest.raises(SystemExit, match="cannot list .*shut"):
+        closure_refusals.main([str(installer), str(shut_tree)])
+
+
+@not_root
+def test_the_measuring_sets_every_folder_that_it_can_and_then_stops_at_one_that_it_cannot_list(shut_tree):
+    """The folders are set read-only before the imports and set back after them. A walk that stops at the first
+    folder it cannot list would leave the ones after it as they are."""
+    put(shut_tree / "zz" / "c.py", b"c = 3\n")
+    mode = lambda p: os.stat(p).st_mode & 0o777  # noqa: E731
+    with pytest.raises(SystemExit, match="cannot list .*shut"):
+        measure_imports.set_dirs(str(shut_tree), 0o555)
+    assert [mode(shut_tree), mode(shut_tree / "open"), mode(shut_tree / "zz")] == [0o555] * 3
+    with pytest.raises(SystemExit, match="cannot list .*shut"):
+        measure_imports.set_dirs(str(shut_tree), 0o755)
+    assert [mode(shut_tree), mode(shut_tree / "open"), mode(shut_tree / "zz")] == [0o755] * 3
+
+
+def test_a_library_at_the_root_of_the_tree_is_found_on_a_search_path_that_names_the_root(tmp_path, capsys):
+    """#114, 2: the index of where a name stands held the folder "" for a file at the root, and the search path of
+    $ORIGIN there is ".". So a program beside its library at the root was listed as not reaching it."""
+    tree = tmp_path / "tree"
+    put(tree / "libz.so", elf(soname="libz.so"))
+    put(tree / "app", elf(needed=["libz.so"], runpath="$ORIGIN"))
+    put(tree / "sub" / "up", elf(needed=["libz.so"], runpath="$ORIGIN/.."))
+    put(tree / "sub" / "libw.so", elf(soname="libw.so"))
+    put(tree / "sub" / "beside", elf(needed=["libw.so"], runpath="$ORIGIN"))
+    put(tree / "sub" / "not-up", elf(needed=["libz.so"], runpath="$ORIGIN"))
+    assert elf_summary(tree, capsys)["needed_in_tree_but_not_on_own_search_path"] == [["sub/not-up", "libz.so"]]

@@ -26,6 +26,10 @@ import os
 import sys
 
 
+def not_read(error):
+    raise SystemExit(f"cannot list {error.filename}: {error.strerror}; no closure")
+
+
 def main(argv):
     installer, tree = argv[0], os.path.abspath(argv[1])
     spec = importlib.util.spec_from_file_location("weaveragent_runner_tree", installer)
@@ -33,7 +37,7 @@ def main(argv):
     spec.loader.exec_module(rt)
     finals = ("/opt/weaver/lib/" + rt.TREE,)
     where = {}
-    for here, _, files in os.walk(tree):
+    for here, _, files in os.walk(tree, onerror=not_read):
         for n in files:
             where.setdefault(n, []).append(here)
     machine = 62

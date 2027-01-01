@@ -29,14 +29,23 @@ import time
 DEFAULT = ("pandas", "numpy", "matplotlib.pyplot", "sklearn", "tensorflow")
 
 
+def not_read(error):
+    raise SystemExit(f"cannot list {error.filename}: {error.strerror}; nothing is measured")
+
+
 def set_dirs(tree, mode):
-    for here, dirs, _ in os.walk(tree):
+    """Every folder that can be listed gets MODE, and then the walk stops if one could not be: the folders are
+    set back with this too, and a stop at the first such folder would leave the ones after it as they are."""
+    shut = []
+    for here, dirs, _ in os.walk(tree, onerror=shut.append):
         os.chmod(here, mode)
+    if shut:
+        not_read(shut[0])
 
 
 def drop_cache(tree):
     os.sync()
-    for here, _, files in os.walk(tree):
+    for here, _, files in os.walk(tree, onerror=not_read):
         for n in files:
             full = os.path.join(here, n)
             if os.path.islink(full):
@@ -63,7 +72,7 @@ def main(argv):
     tree, scratch = os.path.abspath(argv[0]), os.path.abspath(argv[1])
     modules = argv[2:] or DEFAULT
     os.makedirs(scratch, exist_ok=True)
-    count = lambda suffix: sum(n.endswith(suffix) for _, _, files in os.walk(tree) for n in files)  # noqa: E731
+    count = lambda suffix: sum(n.endswith(suffix) for _, _, files in os.walk(tree, onerror=not_read) for n in files)  # noqa: E731
     out = {"pyc_files_before": count(".pyc"), "seconds": {}}
     try:
         set_dirs(tree, 0o555)  # inside the try: a failure part of the way still sets the folders back

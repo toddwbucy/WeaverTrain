@@ -80,10 +80,14 @@ def version_key(name):
     return tuple(int(p) for p in name.split("_", 1)[1].split(".") if p.isdigit())
 
 
+def not_read(error):
+    raise SystemExit(f"cannot list {error.filename}: {error.strerror}; no inventory")
+
+
 def main(argv):
     tree = argv[0]
     facts = {}
-    for here, dirs, files in os.walk(tree):
+    for here, dirs, files in os.walk(tree, onerror=not_read):
         dirs.sort()
         for n in sorted(files):
             full = os.path.join(here, n)
@@ -98,7 +102,7 @@ def main(argv):
     # names nothing, or a file that is no ELF file, provides nothing.
     root = os.path.realpath(tree)
     links = collections.defaultdict(set)
-    for here, dirs, files in os.walk(tree):
+    for here, dirs, files in os.walk(tree, onerror=not_read):
         for n in files:
             full = os.path.join(here, n)
             if os.path.islink(full) and os.path.relpath(os.path.realpath(full), root) in facts:
@@ -112,7 +116,8 @@ def main(argv):
     odd = {n: sorted(rel for rel, e in facts.items() if n in e["needed"]) for n in needed if "/" in n or "$" in n}
     stands = collections.defaultdict(set)
     for rel in facts:
-        stands[os.path.basename(rel)].add(os.path.dirname(rel))
+        # "." for a file at the root, as the links above and the search paths below name that folder
+        stands[os.path.basename(rel)].add(os.path.dirname(rel) or ".")
     for n, where in links.items():
         stands[n] |= where
 
