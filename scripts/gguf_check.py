@@ -165,13 +165,15 @@ def q8_0_bound(reference: np.ndarray, raw: np.ndarray) -> dict:
     d = amax / np.float32(127)
     scale_error = np.abs(scales.astype(np.float64) - d.astype(np.float64))
     scale_limit = np.maximum(FP16_REL * d.astype(np.float64), FP16_ABS) * (1 + 1e-6)
-    bad_scale = int(np.count_nonzero(scale_error > scale_limit))
+    # "not within the limit", never "over the limit": a scale or a value that is no number compares
+    # false both ways, and so it would pass a test for "over".
+    bad_scale = int(np.count_nonzero(~(scale_error <= scale_limit)))
     bad_range = int(np.count_nonzero(np.abs(q.astype(np.int16)) > 127))
     y = q.astype(np.float64) * scales.astype(np.float64)[:, None]
     error = np.abs(y - x.astype(np.float64))
     limit = (d.astype(np.float64) / 2 + 127 * scale_error +
              F32_SLACK * amax.astype(np.float64))[:, None]
-    over = error > limit
+    over = ~(error <= limit)
     bad_values = int(np.count_nonzero(over))
     worst = float((error / np.where(limit > 0, limit, 1)).max()) if error.size else 0.0
     return {"ok": bad_scale == 0 and bad_range == 0 and bad_values == 0,
