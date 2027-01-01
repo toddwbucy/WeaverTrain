@@ -165,6 +165,47 @@ def test_the_survey_stops_at_a_folder_that_it_cannot_list(tmp_path):
     assert done.returncode != 0 and "shut" in done.stderr and "kinds" not in done.stdout
 
 
+# ------------------------------------------------------------------ elf_facts.py
+def test_a_file_that_holds_the_elf_magic_and_nothing_more_does_not_stop_the_inventory(tmp_path, capsys):
+    """#111, 4: four bytes of magic raised IndexError, and one such file stopped the whole inventory."""
+    tree = tmp_path / "tree"
+    put(tree / "four", b"\x7fELF")
+    put(tree / "five", b"\x7fELF\x02")
+    put(tree / "whole.so", elf(soname="whole.so"))
+    assert elf_facts.read_elf(str(tree / "four")) == {"class": None, "data": None, "needed": [], "soname": None, "runpath": None,
+                                                      "rpath": None, "versions": {}, "machine": None, "type": None}
+    assert elf_facts.read_elf(str(tree / "five"))["class"] == 2
+    found = elf_summary(tree, capsys)
+    assert found["elf_files"] == 3
+    assert found["kinds"] == {"class None machine None type None": 1, "class 2 machine None type None": 1, "class 2 machine 62 type 3": 1}
+
+
+def test_an_empty_runpath_is_a_runpath_and_the_rpath_is_not_searched(tmp_path, capsys):
+    """#111, 5: the loader takes DT_RPATH only when DT_RUNPATH is absent. An empty one is not absent."""
+    tree = tmp_path / "tree"
+    put(tree / "lib" / "libz.so", elf(soname="libz.so"))
+    put(tree / "bin" / "with-rpath", elf(needed=["libz.so"], rpath="$ORIGIN/../lib"))
+    put(tree / "bin" / "with-both", elf(needed=["libz.so"], runpath="", rpath="$ORIGIN/../lib"))
+    assert elf_facts.read_elf(str(tree / "bin" / "with-both"))["runpath"] == ""
+    assert elf_summary(tree, capsys)["needed_in_tree_but_not_on_own_search_path"] == [["bin/with-both", "libz.so"]]
+
+
+def test_a_name_that_stands_as_a_link_to_a_library_is_provided_and_one_that_names_nothing_is_not(tmp_path, capsys):
+    """#111, 6: a needed name that stands only as a link to a library was "not in tree", while the
+    index of where a name stands counted every link, also one that names nothing."""
+    tree = tmp_path / "tree"
+    put(tree / "lib" / "libreal.so.1.2", elf())
+    (tree / "lib" / "libreal.so.1").symlink_to("libreal.so.1.2")
+    (tree / "lib" / "libgone.so").symlink_to("nothing-here")
+    put(tree / "lib" / "notes.txt", b"no library")
+    (tree / "lib" / "libtext.so").symlink_to("notes.txt")
+    put(tree / "bin" / "app", elf(needed=["libreal.so.1", "libgone.so", "libtext.so"]))
+    found = elf_summary(tree, capsys)
+    assert found["needed_provided_in_tree"] == {"libreal.so.1": 1}
+    assert found["needed_not_in_tree"] == {"libgone.so": 1, "libtext.so": 1}
+    assert found["needed_in_tree_but_not_on_own_search_path"] == [["bin/app", "libreal.so.1"]]
+
+
 # ------------------------------------------------------------------ validate_canonical.py
 def test_the_probes_of_an_interpreter_write_no_bytecode_into_its_tree(tmp_path):
     """#111, 2: the two probes that run before a scoring imported without -B. On a tree that can be
