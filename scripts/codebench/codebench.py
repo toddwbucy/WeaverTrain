@@ -407,6 +407,23 @@ def card_order(bus_list: list[str], pass_no: int) -> list[str]:
     return bus_list[s:] + bus_list[:s]
 
 
+PCI_BUS = re.compile(r"(?:([0-9a-f]{1,8}):)?([0-9a-f]{1,2}):([0-9a-f]{1,2})\.([0-7])")
+
+
+def card_key(bus) -> tuple[int, int, int, int]:
+    """One card has one key, however its PCI bus is spelled: nvidia-smi writes 00000000:0A:00.0 and lspci
+    0000:0a:00.0, and the domain may be left out. What is not a bus is refused, and never compared as text."""
+    found = PCI_BUS.fullmatch(bus.strip().lower()) if isinstance(bus, str) else None
+    require(found, f"CB-CARDS: {bus!r} is not a PCI bus (domain:bus:device.function)")
+    domain, bus_no, device, function = found.groups()
+    return int(domain or "0", 16), int(bus_no, 16), int(device, 16), int(function)
+
+
+def same_card(a, b) -> bool:
+    """Do two buses name one card? Every guard that keeps two runs on two cards asks here."""
+    return card_key(a) == card_key(b)
+
+
 def card_identity(bus_list: list[str]) -> dict[str, dict]:
     """CB-CARDS: each card as this machine sees it: bus, nvidia-smi index, serial and UUID. The UUID names
     the physical card. The serial stays in the run store; the committed record leaves it out."""

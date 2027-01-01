@@ -102,10 +102,13 @@ def test_two_dumps_are_compared_by_bits():
         bw.logit_diff(x, y[:8])
 
 
+BUS_A, BUS_B = "00000000:0A:00.0", "00000000:0B:00.0"   # as nvidia-smi writes them
+
+
 def leg(folder, name, tokens, salt="", **over):
     rec = {"leg": name, "loops": 2, "cache_mode": "m", "build_info": "b", "binary_sha256": "s", "model_sha256": "g", "seed": 0,
            "decode": "greedy", "prompt_sha256": "p", "generation_settings": {"temperature": 0}, "task_id": "Toy/0", "thinking": "on",
-           "bench": "toy", "bus": "bus-b" if name == "card" else "bus-a", "steps": len(tokens), "stop_type": "eos", "tokens": tokens, **over}
+           "bench": "toy", "bus": BUS_B if name == "card" else BUS_A, "steps": len(tokens), "stop_type": "eos", "tokens": tokens, **over}
     (folder / f"{name}.json").write_text(json.dumps(rec))
     if name != "rounds":
         (folder / f"{name}.steps.jsonl").write_text(bw.step_lines(steps(tokens, salt)))
@@ -125,9 +128,47 @@ def test_compare_gives_each_leg_against_a_and_the_rounds_own_reply(tmp_path):
     (was / "replies.jsonl").write_text(json.dumps({"task_id": "Toy/0", "tokens": [1, 2, 3]}) + "\n")
     cell = bw.compare(out)["cells"][0]
     assert cell["rounds_binary_same_tokens"] is True and cell["round_reply_same_tokens"] is True and cell["loops"] == 2
-    assert cell["clear"]["identical"] and cell["clear"]["bus"] == "bus-a"
+    assert cell["clear"]["identical"] and cell["clear"]["bus"] == BUS_A
     assert cell["reload"]["first_logit_step"] == 2 and cell["reload"]["first_token_step"] is None and not cell["reload"]["identical"]
-    assert cell["card"]["first_token_step"] == 2 and cell["card"]["bus"] == "bus-b"
+    assert cell["card"]["first_token_step"] == 2 and cell["card"]["bus"] == BUS_B
     leg(folder, "reload", [1, 2, 3], seed=5)          # a leg of another setup is no comparison
     with pytest.raises(cb.BenchError, match="BITWISE"):
         bw.compare(out)
+
+
+def test_the_card_leg_is_refused_on_the_card_that_ran_a(tmp_path):
+    """The card leg asks whether the other card gives the same bits. On A's own card it would say "identical" of
+    one card, so it is refused, however the bus is spelled: when it would run, and when the legs are compared."""
+    out = tmp_path / "dory-bitwise-x"
+    folder = bw.cell_dir(out, 2, "toy", "on", "greedy")
+    folder.mkdir(parents=True)
+    leg(folder, "A", [1, 2, 3])
+    started = []
+
+    def make(*a):
+        started.append(a)
+        raise AssertionError("no server starts")
+    for spelled in (BUS_A, "0000:0a:00.0", "0a:00.0", " 00000000:0a:00.0"):
+        with pytest.raises(cb.BenchError, match="BITWISE: .*the card that ran A"):
+            bw.run_unit("card", folder, make, spelled, {}, {}, {}, [], "greedy", {}, {})
+        with pytest.raises(cb.BenchError, match="BITWISE: .*the card that ran A"):
+            bw.run_unit("card", folder, make, spelled, {}, {}, {}, [], "greedy", {}, {}, dump_step=3)
+    with pytest.raises(cb.BenchError, match="CB-CARDS"):
+        bw.run_unit("card", folder, make, "the other card", {}, {}, {}, [], "greedy", {}, {})
+    assert started == [] and sorted(p.name for p in folder.iterdir()) == ["A.json", "A.steps.jsonl"]
+    # the legs that stay on A's card are not held to another one
+    for unit in ("A", "reload"):
+        with pytest.raises(AssertionError, match="no server starts"):
+            bw.run_unit(unit, folder, make, BUS_A, {}, {}, {}, [], "greedy", {}, {}, dump_step=3)
+    assert len(started) == 2
+    # a card leg that is there already: A is refused on its card, and a comparison of the two is refused
+    leg(folder, "card", [1, 2, 3], bus="0000:0a:00.0")
+    with pytest.raises(cb.BenchError, match="BITWISE: .*the card that ran A"):
+        bw.compare(out)
+    (folder / "A.json").unlink()
+    with pytest.raises(cb.BenchError, match="BITWISE: .*the card that ran the card leg"):
+        bw.run_unit("A", folder, make, BUS_A, {}, {}, {}, [], "greedy", {}, {})
+    assert len(started) == 2
+    leg(folder, "A", [1, 2, 3])
+    leg(folder, "card", [1, 2, 3])
+    assert bw.compare(out)["cells"][0]["card"]["identical"] is True

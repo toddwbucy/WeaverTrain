@@ -96,3 +96,33 @@ def test_the_run_is_named_large_at_its_first_write(tmp_path, monkeypatch):
     # a second start of the same run is accepted: it is a large-cap run
     monkeypatch.setattr(inkling, "main", lambda argv: 0)
     assert inkling_cap.main(["generate", "inkling-bigcodebench-hard-none32k", "--bench", "bigcodebench-hard", "--bus", "b"]) == 0
+
+
+def test_a_run_holds_one_cap_whichever_command_generates(tmp_path, monkeypatch, capsys):
+    """The plain command generates at the benchmark's own cap. On a run of the large cap it would add a pass at
+    the short one, and the report would read the cap's difference as replies that changed. It is refused before
+    anything of the run is written. The large-cap command still generates its own runs."""
+    monkeypatch.setenv("WEAVER_TRAIN_CODEBENCH_STORE", str(tmp_path))
+    reached = []
+
+    def stop_here(cfg, bench):
+        reached.append(getattr(inkling, "CAP", None))
+        raise cb.BenchError("the check is passed")
+    monkeypatch.setattr(cb, "load_tasks", stop_here)
+    large, plain = tmp_path / "inkling-x-none32k", tmp_path / "inkling-x-off"
+    texts = {large: json.dumps({"bench": "humanevalplus", "thinking": "off", "cap": "large"}),
+             plain: json.dumps({"bench": "humanevalplus", "thinking": "off"})}
+    for run, text in texts.items():
+        run.mkdir()
+        (run / "RUN.json").write_text(text)
+    rest = ["--bench", "humanevalplus", "--bus", "0000:01:00.0", "--pass", "2"]
+    assert inkling.main(["generate", large.name, *rest, "--thinking", "off"]) == 1
+    err = capsys.readouterr().err
+    assert "INKLING-CAP" in err and "large" in err and reached == []
+    assert inkling.main(["generate", plain.name, *rest, "--thinking", "off"]) == 1
+    assert "the check is passed" in capsys.readouterr().err and reached == [None]
+    assert inkling_cap.main(["generate", large.name, *rest]) == 1
+    assert "the check is passed" in capsys.readouterr().err and reached == [None, "large"] and inkling.CAP is None
+    assert inkling.main(["report", large.name]) == 1 and "INKLING-CAP" not in capsys.readouterr().err   # a report reads only
+    for run, text in texts.items():
+        assert (run / "RUN.json").read_text() == text and [p.name for p in run.iterdir()] == ["RUN.json"]

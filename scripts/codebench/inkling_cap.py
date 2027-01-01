@@ -55,10 +55,11 @@ def main(argv=None) -> int:
     def mark(run_dir: Path, **fields):  # every write of the run names its cap, from the first
         return update(run_dir, **fields, cap="large", cap_note="effort none at the thinking-on cap and context; secondary rows")
     update, dory.update_run = dory.update_run, mark
+    inkling.CAP = "large"  # inkling.main holds every pass of a run to the run's one cap
     try:
         return inkling.main([*argv, "--thinking", "off"])
     finally:
-        cb.with_bench_budget, dory.update_run = held, update
+        cb.with_bench_budget, dory.update_run, inkling.CAP = held, update, None
 
 
 if __name__ == "__main__":

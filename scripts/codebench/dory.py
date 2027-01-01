@@ -625,9 +625,14 @@ def summary(out: Path) -> dict:
                                         if s.get("power")}, key=str)}
         mine = {r["task_id"]: (r.get("content"), r.get("tokens")) for r in rows}
         if first:
+            # A repeat is the same reply when its text is. The token ids are counted beside it, where both
+            # passes hold them: a pass from before the ids were kept holds none, and says nothing of them.
             common = [t for t in mine if t in first]
-            row["repeats"] = {"tasks": len(common), "same_bytes": sum(mine[t] == first[t] for t in common),
-                              "differing": sorted(t for t in common if mine[t] != first[t])}
+            held = [t for t in common if mine[t][1] is not None and first[t][1] is not None]
+            row["repeats"] = {"tasks": len(common), "same_bytes": sum(mine[t][0] == first[t][0] for t in common),
+                              "differing": sorted(t for t in common if mine[t][0] != first[t][0]),
+                              "tokens": {"compared": len(held), "same": sum(mine[t][1] == first[t][1] for t in held),
+                                         "differing": sorted(t for t in held if mine[t][1] != first[t][1])}}
         else:
             first = mine
         passes.append(row)

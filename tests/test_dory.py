@@ -449,8 +449,37 @@ def test_summary_counts_cut_replies_and_compares_a_repeat(tmp_path):
     assert (a["replies"], a["complete"], a["loops"], a["cut_at_budget"], a["median_tokens_a_reply"]) == (4, True, [2], 0, 20)
     assert a["decode_tok_s"] == 200.0 and a["card_mib_peak"] == 9004 and "repeats" not in a
     assert a["card_temp_c"] == [81.0, 84.0] and a["card_clock_mhz"] == [1635, 1635] and a["thermal_slow_seconds"] == [10.0]
-    assert b["repeats"] == {"tasks": 2, "same_bytes": 2, "differing": []}
+    assert b["repeats"] == {"tasks": 2, "same_bytes": 2, "differing": [], "tokens": {"compared": 2, "same": 2, "differing": []}}
     assert (c["replies"], c["complete"], c["repeats"]["tasks"]) == (1, False, 1)
+
+
+def test_a_repeat_is_compared_by_its_text_and_the_token_ids_are_counted_beside_it(tmp_path):
+    """Two passes that give the same text give the same reply, whatever token ids their rows hold: a pass from before
+    the ids were kept holds none. The ids are compared where both passes hold them, and are counted apart."""
+    out = tmp_path / "dory-k2-trial"
+    cfg = dory.with_loops(CFG, 2)
+    args = ("bus-a", {"gguf_sha256": "x"}, tasks(4), {"snapshot": "s"}, {"guest_index": 0})
+    for k in (1, 2):
+        dory.generate(cfg, "humanevalplus", out / f"pass-{k}", lambda bus, log: Stub(tmp_path, 2), *args)
+    (out / "RUN.json").write_text(json.dumps({"bench": "humanevalplus", "engine": cfg["engine"], "thinking": "off",
+                                              "loops": {"asked": 2, "loops": 2}}))
+    assert dory.summary(out)["passes"][1]["repeats"] == {"tasks": 4, "same_bytes": 4, "differing": [],
+                                                         "tokens": {"compared": 4, "same": 4, "differing": []}}
+    path = out / "pass-2" / "replies.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows[0]["tokens"] = [1, 2, 12]      # the same text from other ids
+    del rows[1]["tokens"]               # a row from before the ids were kept
+    rows[2]["content"] += " "           # another text from the same ids
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    ids = [r["task_id"] for r in rows]
+    assert dory.summary(out)["passes"][1]["repeats"] == {"tasks": 4, "same_bytes": 3, "differing": [ids[2]],
+                                                         "tokens": {"compared": 3, "same": 2, "differing": [ids[0]]}}
+    first = out / "pass-1" / "replies.jsonl"
+    rows = [json.loads(line) for line in first.read_text().splitlines()]
+    del rows[3]["tokens"]               # and a row of the first pass from before the ids were kept
+    first.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert dory.summary(out)["passes"][1]["repeats"] == {"tasks": 4, "same_bytes": 3, "differing": [ids[2]],
+                                                         "tokens": {"compared": 2, "same": 1, "differing": [ids[0]]}}
 
 
 # ------------------------------------------------------------------ DORY-POWER: a hard stop

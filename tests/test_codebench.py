@@ -1083,3 +1083,18 @@ def test_a_benchmark_may_set_its_own_thinking_off_budget():
         spec = cb.bench_spec(cfg, bench)
         assert cb.think_settings(cb.with_bench_budget(cb.with_thinking(cfg, False), spec))["budget"] == want
         assert cb.think_settings(cb.with_bench_budget(cb.with_thinking(cfg, True), spec))["budget"] == 32768
+
+
+def test_one_card_has_one_key_however_its_bus_is_spelled():
+    """nvidia-smi writes 00000000:0A:00.0 and lspci 0000:0a:00.0 for one card. A guard that keeps two runs on two
+    cards compares the cards, and what it cannot read as a bus it refuses."""
+    same = ["00000000:0A:00.0", "0000:0a:00.0", "0000:0A:00.0", "0a:00.0", "A:0.0", " 0000:0a:00.0\n"]
+    assert {cb.card_key(b) for b in same} == {(0, 10, 0, 0)}
+    assert all(cb.same_card(a, b) for a in same for b in same)
+    for other in ("0000:0b:00.0", "0001:0a:00.0", "0000:0a:01.0", "0000:0a:00.1"):
+        assert not cb.same_card(same[0], other) and not cb.same_card(other, same[1])
+    for no_bus in ("bus-a", "", None, "0000:0a:00", "0000:0g:00.0", "0000:0a:00.8", "000000000:0a:00.0", "0a:00.0 x"):
+        with pytest.raises(cb.BenchError, match="CB-CARDS"):
+            cb.same_card(same[0], no_bus)
+        with pytest.raises(cb.BenchError, match="CB-CARDS"):
+            cb.same_card(no_bus, same[0])

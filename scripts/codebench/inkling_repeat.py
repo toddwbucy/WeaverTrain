@@ -44,16 +44,22 @@ def first_pass(out: Path) -> tuple[list[dict], dict]:
 def draw(rows: list[dict], seed: int = SEED, longest: int = LONGEST, drawn: int = DRAWN) -> dict:
     """The longest replies, and the ones drawn from them. sorted() is stable, so a tie keeps the pass's order."""
     cb.require(len(rows) >= longest >= drawn, f"INKLING-REPEAT: {len(rows)} replies, {longest} longest, {drawn} drawn")
-    ranked = sorted(rows, key=lambda r: -r["predicted_n"])[:longest]
+    # A problem too long for the window gets a row with no predicted_n (reason too_long). Nothing was generated
+    # for it, so it counts as 0 tokens. The rule and the record say so only for a pass that has such a row, so
+    # the record of a pass without one is the record that was written before this was laid down.
+    none = [r["task_id"] for r in rows if r.get("predicted_n") is None]
+    ranked = sorted(rows, key=lambda r: -(r.get("predicted_n") or 0))[:longest]
     picked = random.Random(seed).sample([r["task_id"] for r in ranked], drawn)
     by = {r["task_id"]: r for r in ranked}
     return {"seed": seed, "rule": f"the {longest} longest replies of pass 1 by predicted_n, longest first, a tie in the pass's order; "
-                                  f"random.Random(seed).sample(their task ids, {drawn})",
+                                  f"random.Random(seed).sample(their task ids, {drawn})"
+                                  + ("; a reply with no predicted_n counts as 0 tokens" if none else ""),
             "python": platform.python_version(),
-            "longest": [{"task_id": r["task_id"], "tokens": r["predicted_n"], "reason": r.get("reason")} for r in ranked],
+            "longest": [{"task_id": r["task_id"], "tokens": r.get("predicted_n"), "reason": r.get("reason")} for r in ranked],
             "drawn": picked,
-            "drawn_tokens": {t: by[t]["predicted_n"] for t in picked},
-            "drawn_cut": [t for t in picked if by[t].get("reason") in CUT or by[t].get("stop_type") == "limit"]}
+            "drawn_tokens": {t: by[t].get("predicted_n") for t in picked},
+            "drawn_cut": [t for t in picked if by[t].get("reason") in CUT or by[t].get("stop_type") == "limit"],
+            **({"no_count": none} if none else {})}
 
 
 def record(out: Path) -> dict:
@@ -92,7 +98,8 @@ def main(argv=None) -> int:
         cb.require((out / RECORD).exists(), "INKLING-REPEAT: draw first; the sample is recorded before the repeat starts")
         rec = record(out)
         run = json.loads((out / "RUN.json").read_text(encoding="utf-8"))
-        cb.require(a.bus and a.bus not in rec["first_pass_buses"], "INKLING-REPEAT: the repeat runs on the card that did not run the first pass")
+        cb.require(a.bus and not any(cb.same_card(a.bus, b) for b in rec["first_pass_buses"]),
+                   "INKLING-REPEAT: the repeat runs on the card that did not run the first pass")
         cb.require(a.pass_no >= 2, "INKLING-REPEAT: the repeat is a later pass")
         # Only the run's effort is carried into the repeat. A seeded run (inkling_seeds.py) would be
         # repeated greedy at seed 0, and a run at the large cap (inkling_cap.py) at the small cap.

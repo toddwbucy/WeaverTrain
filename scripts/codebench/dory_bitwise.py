@@ -161,6 +161,17 @@ def cell_dir(out: Path, loops: int, bench: str, thinking: str, decode: str) -> P
     return out / f"k{loops}" / f"{bench}-{thinking}-{decode}"
 
 
+def on_another_card(folder: Path, unit: str, bus: str) -> None:
+    """The card leg is the one leg on the other card. It is refused on the card that ran A, and A on the card
+    that ran the card leg, before a server starts. compare() refuses the two legs again when it reads them."""
+    other = {"card": "A", "A": "card"}.get(unit)
+    if other is None or not (folder / f"{other}.json").exists():
+        return
+    ran = json.loads((folder / f"{other}.json").read_text(encoding="utf-8"))["bus"]
+    require(not cb.same_card(bus, ran), f"BITWISE: {folder.name}: {bus} is the card that ran {'A' if other == 'A' else 'the card leg'} "
+                                        f"({ran}); the card leg runs on the other card")
+
+
 def run_unit(unit: str, folder: Path, make_server, bus: str, cfg: dict, spec: dict, p: dict, others: list[dict],
              decode: str, body: dict, fixed: dict, dump_step: int | None = None) -> bool:
     """One server start: the problem first, and for unit A three others and the problem again.
@@ -168,6 +179,7 @@ def run_unit(unit: str, folder: Path, make_server, bus: str, cfg: dict, spec: di
     legs = UNITS[unit]
     if dump_step is None and all((folder / f"{leg}.json").exists() for leg in legs):
         return False
+    on_another_card(folder, unit, bus)
     folder.mkdir(parents=True, exist_ok=True)
     tag = unit if dump_step is None else f"dump-{unit}"
     log, raw = folder / f"{tag}.server.log", folder / f"{tag}.logits.jsonl"
@@ -240,6 +252,8 @@ def compare(out: Path) -> dict:
                 same = [k for k in ("loops", "cache_mode", "build_info", "binary_sha256", "model_sha256", "seed", "decode",
                                     "prompt_sha256", "generation_settings") if legs[leg][k] != a[k]]
                 require(not same, f"BITWISE: {folder.name} {leg} differs from A in {same}")
+                require(leg != "card" or not cb.same_card(legs[leg]["bus"], a["bus"]),
+                        f"BITWISE: {folder.name}: the card leg ran on {legs[leg]['bus']}, the card that ran A ({a['bus']})")
                 cell[leg] = {"bus": legs[leg]["bus"], **first_difference(steps["A"], steps[leg])}
         cells.append(cell)
     return {"cells": cells}

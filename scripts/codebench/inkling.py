@@ -229,6 +229,11 @@ def call(srv, cfg: dict, user: str) -> dict:
     return {**rec, "failed": False, "reason": None}
 
 
+# A run holds one cap. This program generates at the benchmark's own cap. inkling_cap.py names the large cap
+# here for its own call, and only for that call.
+CAP: str | None = None
+
+
 # ------------------------------------------------------------------ main
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -254,8 +259,8 @@ def main(argv=None) -> int:
         require(out.name.startswith("inkling-"), "INKLING: a run's name starts inkling-")
         # A run holds one effort. inkling_low.py writes the effort into the run's record; the resume
         # check of a pass compares the decode and server tables, and the effort is in neither.
-        recorded = (json.loads((out / "RUN.json").read_text(encoding="utf-8")).get("effort")
-                    if (out / "RUN.json").exists() else None)
+        record = json.loads((out / "RUN.json").read_text(encoding="utf-8")) if (out / "RUN.json").exists() else None
+        recorded = record.get("effort") if record else None
         require(recorded in (None, cfg["thinking"]["on"]),
                 f"INKLING-EFFORT: {out.name} is a run at effort {recorded}; this command asks {cfg['thinking']['on']}")
         if a.step == "report":
@@ -268,6 +273,12 @@ def main(argv=None) -> int:
             print(json.dumps(rep.get("determinism"), indent=1))
             return 0
         require(a.thinking and a.bus, "INKLING: generate needs --thinking off|on and --bus")
+        # The cap is in the run's record and in no table that a pass's resume check compares, as the effort is.
+        # A pass at another cap would be read by the report as replies that changed. Nothing is written before this.
+        named = {None: "the benchmark's own", "large": "the large"}
+        require(record is None or record.get("cap") == CAP,
+                f"INKLING-CAP: {out.name} is a run at {named.get((record or {}).get('cap'), 'another')} cap; this command "
+                f"generates at {named[CAP]} cap, and a run holds one cap")
         tasks, snap = cb.load_tasks(cfg, a.bench)
         spec = cb.bench_spec(cfg, a.bench)
         run = dory.start_run(out, a.bench, snap, cb.interpreter(spec))
