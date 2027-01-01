@@ -294,6 +294,15 @@ def apply_format(tree, forced):
             else:
                 forced.append(("not-file-dir-or-link", rel))
                 os.unlink(full)
+    # A link was judged where the walk met it. What the walk removed after that (an ELF file of
+    # another kind, an entry with a name that is not printable) may have been its target. So the
+    # links are read once more, each followed to its end: one that names nothing now goes too,
+    # and with it every link that led to it.
+    dangling = sorted(os.path.join(here, n) for here, dirs, files in os.walk(tree) for n in dirs + files
+                      if os.path.islink(os.path.join(here, n)) and not os.path.exists(os.path.join(here, n)))
+    for full in dangling:
+        forced.append(("link-absolute-or-outside-or-dangling", f"{os.path.relpath(full, tree)} -> {ascii(os.readlink(full))[1:-1]}"))
+        os.unlink(full)
     os.chmod(tree, 0o755)
     return elf_count
 

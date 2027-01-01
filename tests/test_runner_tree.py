@@ -206,6 +206,29 @@ def test_a_name_that_stands_as_a_link_to_a_library_is_provided_and_one_that_name
     assert found["needed_in_tree_but_not_on_own_search_path"] == [["bin/app", "libreal.so.1"]]
 
 
+# ------------------------------------------------------------------ build_tree.py
+def test_a_link_to_a_file_that_the_format_removes_goes_with_it(tmp_path):
+    """#111, 7: a link was judged before a later step of the same walk removed its target, so it
+    stayed, named nothing, and went into the manifest."""
+    tree = tmp_path / "tree"
+    put(tree / "lib" / "a.so", ELF_32_BIT)
+    put(tree / "lib" / "kept.so", elf())
+    (tree / "lib" / "a-link").symlink_to("a.so")          # sorts before its target
+    (tree / "lib" / "a-chain").symlink_to("a-link")       # a link to that link
+    (tree / "bin").mkdir()
+    (tree / "bin" / "early").symlink_to("../lib/a.so")    # in a folder that is walked first
+    (tree / "lib" / "kept-link").symlink_to("kept.so")
+    forced = []
+    assert build_tree.apply_format(str(tree), forced) == 1
+    left = sorted(str(p.relative_to(tree)) for p in tree.rglob("*"))
+    assert left == ["bin", "lib", "lib/kept-link", "lib/kept.so"]
+    assert [p for p in tree.rglob("*") if p.is_symlink() and not p.exists()] == []
+    assert sorted(forced) == [("elf-not-64-bit-x86_64", "lib/a.so (class 1, data 1, machine 3)"),
+                              ("link-absolute-or-outside-or-dangling", "bin/early -> ../lib/a.so"),
+                              ("link-absolute-or-outside-or-dangling", "lib/a-chain -> a-link"),
+                              ("link-absolute-or-outside-or-dangling", "lib/a-link -> a.so")]
+
+
 # ------------------------------------------------------------------ validate_canonical.py
 def test_the_probes_of_an_interpreter_write_no_bytecode_into_its_tree(tmp_path):
     """#111, 2: the two probes that run before a scoring imported without -B. On a tree that can be
