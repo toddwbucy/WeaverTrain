@@ -75,3 +75,39 @@ def test_driver_query_failure_stops_preflight_after_valid_output(preflight):
     assert 'driver_ver=' in result.stderr
     assert "FAILED: line" in result.stderr
     assert "driver 615.71.09" not in result.stdout
+
+
+def test_the_test_stage_runs_again_after_a_change_in_any_file_that_the_suite_reads(preflight):
+    """The stamp's key held only .py and .toml files under src, tests and scripts. A change in config/, ste/,
+    manifests/, docs/ or in a .sh file left the stamp valid: "suite passed before", and no test ran."""
+    _, root = preflight
+    for d in ("src", "tests", "config", "ste", "manifests", "docs", ".venv/bin"):
+        (root / d).mkdir(parents=True)
+    (root / "environment.lock").write_text("pkg==1\n")
+    (root / "pyproject.toml").write_text("[project]\n")
+    (root / "tests" / "test_x.py").write_text("x = 1\n")
+    python = root / ".venv" / "bin" / "python"
+    python.write_text("#!/bin/sh\necho ran >> \"$(dirname \"$0\")/../../suite-runs\"\necho '1 passed'\n")
+    python.chmod(0o755)
+    env = dict(os.environ, PATH=f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}")
+
+    def runs_after(path=None, text="changed\n"):
+        if path:
+            (root / path).write_text(text)
+        result = subprocess.run(["bash", str(root / "scripts" / "setup-env.sh"), "--only", "tests"], cwd=root, env=env,
+                                text=True, capture_output=True, timeout=20)
+        assert result.returncode == 0, result.stdout + result.stderr
+        return len((root / "suite-runs").read_text().splitlines())
+
+    assert runs_after() == 1
+    assert runs_after() == 1                                   # nothing changed: "suite passed before"
+    assert runs_after("tests/test_x.py", "x = 2\n") == 2       # as before this change
+    n = 2
+    for path in ("config/codebench.toml", "ste/rules.md", "manifests/m.json", "docs/brief.md", "scripts/run.sh",
+                 "scripts/patch.cpp", "tests/fixture.json"):
+        n += 1
+        assert runs_after(path) == n, path
+        assert runs_after() == n, path
+    (root / "tests" / "__pycache__").mkdir()
+    assert runs_after("tests/__pycache__/test_x.cpython-312.pyc") == n   # a cache file is no source
+    assert runs_after("var/note.txt") == n                               # nor is the state folder

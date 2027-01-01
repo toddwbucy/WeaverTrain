@@ -208,8 +208,14 @@ fi
 # ------------------------------------------------------------------------- tests
 if want tests; then
   say "tests (unit suite on the stand-in model)"
+  # Every file that the suite can read, of any kind: the tests load the configs, the STE
+  # rules, the manifests and the documents, and they run the shell scripts.
+  roots=()
+  for r in src tests scripts config ste manifests docs vllm-serve pyproject.toml; do
+    [[ -e "$r" ]] && roots+=("$r")
+  done
   src_key="$( { cat environment.lock; echo "driver=$driver_ver gpus=$CUDA_VISIBLE_DEVICES";
-               find src tests scripts pyproject.toml -type f \( -name '*.py' -o -name '*.toml' \) -print0 \
+               find "${roots[@]}" -name __pycache__ -prune -o -type f ! -name '*.pyc' -print0 \
                  | LC_ALL=C sort -z | xargs -0 sha256sum; } | sha256sum | cut -d' ' -f1)"
   stamp="$WEAVER_TRAIN_STATE_DIR/stamps/tests.ok"
   if [[ $retest -eq 0 && -f "$stamp" && "$(cat "$stamp")" == "$src_key" ]]; then
