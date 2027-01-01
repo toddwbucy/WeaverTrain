@@ -284,7 +284,11 @@ def test_the_probes_of_an_interpreter_write_no_bytecode_into_its_tree(tmp_path):
 
 def test_the_interpreter_is_passed_on_by_its_whole_path(tmp_path, monkeypatch):
     """#111, 3: --python was passed on as given. The sandbox changes folder before it starts the
-    interpreter, so a path from the caller's folder named nothing there."""
+    interpreter, so a path from the caller's folder named nothing there. The path is not followed
+    through links: an environment's interpreter is a link, and its target is another interpreter."""
+    put(tmp_path / "base" / "python3.10", b"")
+    (tmp_path / "tree" / "bin").mkdir(parents=True)
+    (tmp_path / "tree" / "bin" / "python3.10").symlink_to(tmp_path / "base" / "python3.10")
     seen = {}
     stub = types.ModuleType("codebench")
     stub.load_config = lambda: {}
