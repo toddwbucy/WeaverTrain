@@ -138,3 +138,47 @@ def test_a_tree_that_is_its_manifest_is_equal_and_a_changed_one_is_not(tmp_path,
     put(tree / "lib" / "b.txt", b"b")
     assert verify_tree.main([str(tree), str(tmp_path / "m")]) == 1
     assert "added\tlib/b.txt" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ validate_canonical.py
+def test_the_probes_of_an_interpreter_write_no_bytecode_into_its_tree(tmp_path):
+    """#111, 2: the two probes that run before a scoring imported without -B. On a tree that can be
+    written and holds no .pyc file they wrote bytecode into it, and the tree was no longer its manifest."""
+    tree = tmp_path / "tree"
+    site = made_up_interpreter(tree)
+    put(site / "numpy" / "__init__.py", b'__version__ = "0.0"\n')
+    put(site / "started.py", b"")
+    put(site / "started.pth", b"import started\n")     # what every start of this interpreter imports
+    python = str(tree / "bin" / "python3.10")
+    assert cb.program_python(python)["numpy"] == "0.0"
+    assert compiled(tree) == []
+    assert os.path.realpath(tree) in sb.let_in(python)[0]
+    assert compiled(tree) == []
+
+
+def test_the_interpreter_is_passed_on_by_its_whole_path(tmp_path, monkeypatch):
+    """#111, 3: --python was passed on as given. The sandbox changes folder before it starts the
+    interpreter, so a path from the caller's folder named nothing there."""
+    seen = {}
+    stub = types.ModuleType("codebench")
+    stub.load_config = lambda: {}
+    stub.load_tasks = lambda cfg, bench: ([], {})
+    stub.bench_spec = lambda cfg, bench: {}
+    stub.write_jsonl = lambda path, rows: None
+    stub.read_jsonl = lambda path: []
+    stub.counts = lambda rows: {}
+
+    def program_python(python):
+        seen["probe"] = python
+        return {}
+
+    def score_all(cfg, spec, tasks, replies, python, scratch, canonical=False):
+        seen["score"] = python
+        return []
+
+    stub.program_python, stub.score_all = program_python, score_all
+    monkeypatch.setitem(sys.modules, "codebench", stub)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.chdir(tmp_path)
+    assert validate_canonical.main(["--python", "tree/bin/python3.10", "--scratch", "scratch", "--baseline", "b", "--out", "o"]) == 0
+    assert seen == {"probe": str(tmp_path / "tree" / "bin" / "python3.10"), "score": str(tmp_path / "tree" / "bin" / "python3.10")}
