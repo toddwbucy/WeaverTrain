@@ -7,6 +7,12 @@ WeaverAgent Spec 15's VB-LOOKUP reads them. A plain lookup: no model, standard l
    it then starts no pair and does not close the window. A verb with no noun before the next verb
    makes no pair.
 3. Every pair is kept, in text order; the head pair is the first.
+
+The date of this rule is 2026-12-16, the date of docs/collapse-brief.md. Spec 15 changed after
+it: on 2026-12-28 it gained VB-NEGATION, by which a verb after "not", "never" or "cannot" does
+nothing, and the `rest` rule of step 3 (read on WeaverAgent's main at
+60dde202d761bbadd3e92b401c16bf5d9a536c9a on 2026-12-31). This file has neither. A result made
+with it is a result of the rule of 2026-12-16, and not of the Spec as it is now.
 """
 
 from __future__ import annotations
