@@ -90,5 +90,11 @@ jobs:
       # wheels are part of the lock; the tests below run them on the CPU only.
       - name: environment
         run: uv sync --locked
+      # The sandbox that scores a coding benchmark needs unprivileged user
+      # namespaces. The runner's AppArmor keeps them from a program that has no
+      # profile of its own. This job alone lifts that, on its own machine, which
+      # is thrown away after the run (#110).
+      - name: user namespaces for the sandbox tests
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: test
         run: uv run --no-sync pytest -q -rfEs -m "not gpu and not multigpu"
