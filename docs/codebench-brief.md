@@ -221,8 +221,9 @@ host-name namespace.
 - **Environment:** empty but PATH, HOME (the folder), TMPDIR (the private `/tmp`, as the official
   harness's temporary folders lie in `/tmp`), LANG, `PYTHONHASHSEED=0`
   and one BLAS thread. No GPU is visible, and stdin is empty.
-- **Interpreter:** the repository's own Python, with `-I -B`. Its Python and numpy versions are
-  recorded.
+- **Interpreter:** the repository's own Python, with `-s -B`. Its Python and numpy versions are
+  recorded. It does not run with `-I`, which would make it ignore `PYTHONHASHSEED`. The runner takes
+  its own folder off the import path, as `-I` did.
 - **Per benchmark:** a benchmark may name its own limits (`[benchmarks.<name>.sandbox]`), its own
   variables (`env`) and its own interpreter (`python_env`, an evaluation environment). The
   repository's venv is the default.

@@ -352,6 +352,9 @@ def test_limits_of_takes_a_benchmarks_own():
 def test_environment_keeps_the_fixed_keys():
     e = sb.environment(Path("/w"), {"MPLBACKEND": "Agg", "PATH": "/evil", "CUDA_VISIBLE_DEVICES": "0"})
     assert e["MPLBACKEND"] == "Agg" and e["PATH"] == "/usr/bin:/bin" and e["CUDA_VISIBLE_DEVICES"] == ""
+    fixed = sb.environment(Path("/w"), {"PYTHONHASHSEED": "7", "HOME": "/evil", "TMPDIR": "/evil"})
+    assert (fixed["PYTHONHASHSEED"], fixed["HOME"], fixed["TMPDIR"]) == ("0", "/w", "/tmp")
+    assert sb.environment(Path("/w")) == {k: v for k, v in fixed.items()}
 
 
 def seen(box, body: str) -> str:
@@ -683,6 +686,40 @@ raise AssertionError("the program's own end")
 def test_the_program_cannot_stop_the_sandbox_s_first_process(box):
     body = "import os, signal, time\nfor s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGKILL):\n    os.kill(1, s)\ntime.sleep(0.3)"
     assert ran(box, body)["status"] == "pass"
+
+
+@needs_sandbox
+@pytest.mark.parametrize("bench", sorted(CFG["benchmarks"]))
+def test_the_hash_seed_is_the_fixed_one(box, bench):
+    """CB-SANDBOX says PYTHONHASHSEED=0. Two runs give one hash, with each benchmark's own interpreter."""
+    import os
+    spec = CFG["benchmarks"][bench]
+    var = spec.get("python_env")
+    if var and not os.environ.get(var):
+        pytest.skip(f"{var} is not set here")
+    python = str(Path(os.environ[var]) / "bin" / "python") if var else PYTHON
+    body = "import sys\nprint(hash('cb'), hash(b'cb'), sys.flags.hash_randomization)"
+    said = []
+    for _ in range(2):
+        r = sb.run(sb.program_text(body, "", "pass", NONCE), cb.limits_of(CFG, spec), python, box, NONCE, bench,
+                   spec.get("env"))
+        assert r["status"] == "pass", r
+        said.append(r["stdout_tail"].split("\n")[0])
+    assert said[0] == said[1] and said[0].endswith(" 0"), said
+
+
+@needs_sandbox
+def test_the_program_s_folder_and_the_user_s_packages_are_not_on_the_import_path(box):
+    body = """import os, site, sys
+print([p for p in sys.path if os.path.realpath(p or ".") == os.getcwd()], sys.flags.no_user_site, site.ENABLE_USER_SITE)
+try:
+    import solution
+except ImportError:
+    print("not importable")
+print(sys.stdin.read() == "")
+"""
+    r = ran(box, body)
+    assert r["status"] == "pass" and r["stdout_tail"].split("\n")[:3] == ["[] 1 False", "not importable", "True"], r
 
 
 def test_each_scoring_draws_a_nonce_of_its_own(monkeypatch):

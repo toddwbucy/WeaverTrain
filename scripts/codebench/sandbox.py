@@ -5,7 +5,7 @@ The program runs as
     unshare -r -n -m -p -f -i -u --mount-proc --kill-child
         /usr/bin/python3 -I sandbox_init.py WORK --word FD --ro PREFIX --ro BASE_PREFIX [--link LINK]... --
         setpriv (every capability dropped, for good) --
-        prlimit --as --cpu (soft:soft+5) --nproc --fsize --nofile --core=0 --  PYTHON -I -B program.py
+        prlimit --as --cpu (soft:soft+5) --nproc --fsize --nofile --core=0 --  PYTHON -s -B program.py
 
 It sees only its own folder. sandbox_init.py builds a new root that holds a list of things and
 nothing else: the folder (the one place that can be written), the interpreter's two folders (its
@@ -28,7 +28,15 @@ variable of the environment: the runner reads it from stdin before the code unde
 then puts /dev/null in stdin's place. And how the run ended is the word of the sandbox's first
 process, on a file of its own that the program never holds (sandbox_init.py): "refused", or the
 exit status. A program that ends with status 9 by itself is therefore exit:9, and no word at all
-is a fault of the sandbox, which stops the scoring. One limit stays: the code under test and its
+is a fault of the sandbox, which stops the scoring.
+
+The interpreter runs with -s and not with -I. -I makes it ignore PYTHONHASHSEED, so every run had
+its own hash seed, and a test whose result depends on the order of a set passed or failed by
+chance. What -I gave besides is kept: the environment is built here and holds no other PYTHON
+variable, -s leaves the user's packages out, and the runner takes its own folder off the import
+path before it imports anything from a file.
+
+One limit stays: the code under test and its
 test run in the runner's process, so code that searches that process's memory can find the nonce
 and print a pass. Nothing outside that process tells the two apart.
 """
@@ -58,6 +66,9 @@ DROP_CAPS = ["/usr/bin/setpriv", "--no-new-privs",
 
 RUNNER = """import os as _cb_os
 import sys as _cb_sys
+
+_cb_here = _cb_os.path.dirname(_cb_os.path.abspath(__file__))
+_cb_sys.path[:] = [_cb_p for _cb_p in _cb_sys.path if _cb_os.path.abspath(_cb_p or ".") != _cb_here]
 import types as _cb_types
 
 _cb_nonce = _cb_sys.stdin.readline().strip()
@@ -127,7 +138,7 @@ def command(limits: dict, python: str, work: Path, word: int) -> list[str]:
             f"--nproc={limits['processes']}", f"--fsize={limits['file_size_mib'] * mib}",
             f"--nofile={limits['open_files']}", "--core=0",
             *([f"--stack={limits['stack_mib'] * mib}"] if limits.get("stack_mib") else []), "--",
-            python, "-I", "-B", "program.py"]
+            python, "-s", "-B", "program.py"]
 
 
 def environment(work: Path, extra: dict | None = None) -> dict:
