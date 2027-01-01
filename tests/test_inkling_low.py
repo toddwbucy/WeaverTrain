@@ -87,3 +87,32 @@ def test_the_command_takes_a_low_run_only_names_the_effort_and_puts_everything_b
     assert inkling_low.main(["generate", "inkling-x-low", "--bench", "bigcodebench-hard", "--bus", "b"]) == 0   # a resumed run
     assert (inkling.load_config, dory.update_run) == held and inkling.load_config()["thinking"]["on"] == "high"
     assert "scripts/codebench/inkling_low.py" in dory.OWN_FILES
+
+
+def test_the_plain_command_refuses_a_run_at_effort_low(tmp_path, monkeypatch, capsys):
+    """A stopped effort-low pass resumed with plain inkling.py went on at effort high: one pass, two efforts."""
+    monkeypatch.setenv("WEAVER_TRAIN_CODEBENCH_STORE", str(tmp_path))
+    spec = cb.bench_spec(CFG, "humanevalplus")
+    snap = {"snapshot": "s", "tree_hash": "h", "tasks": 1}
+    monkeypatch.setattr(cb, "load_tasks", lambda cfg, bench: ([{"task_id": "HumanEval/0"}], snap))
+    monkeypatch.setattr(cb, "interpreter", lambda spec: "python")
+
+    class Reached(Exception):
+        pass
+
+    def base_model(cfg):
+        raise Reached(cfg["thinking"]["on"])
+    monkeypatch.setattr(inkling, "base_model", base_model)
+    out = tmp_path / "inkling-x-low"
+    out.mkdir()
+    (out / "RUN.json").write_text(json.dumps({
+        "bench": "humanevalplus", "snapshot": snap, "thinking": "on", "engine": CFG["engine"], "effort": "low",
+        "validate": {"ok": True, "excluded": spec.get("exclude", {})}, "sandbox": {"ok": True}}))
+    argv = ["generate", "inkling-x-low", "--thinking", "on", "--bus", "b"]
+    assert inkling.main(argv) == 1 and "INKLING-EFFORT" in capsys.readouterr().err   # it asks effort high
+    import pytest
+    with inkling_low.low_effort(), pytest.raises(Reached, match="low"):             # the run's own command goes on
+        inkling.main(argv)
+    (out / "RUN.json").write_text(json.dumps({**json.loads((out / "RUN.json").read_text()), "effort": None}))
+    with pytest.raises(Reached, match="high"):                                       # a plain run, as before
+        inkling.main(argv)
