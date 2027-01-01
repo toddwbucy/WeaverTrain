@@ -780,6 +780,37 @@ def fake_run(tmp: Path, passes: dict[int, dict[str, str]]):
     return out
 
 
+def test_report_and_generate_refuse_a_run_of_another_engine(tmp_path, monkeypatch, capsys):
+    """A Dory or an Inkling run names its engine in RUN.json. codebench.py's report said its own engine and
+    build note for such a run, and its generate would have added a pass of its own model."""
+    out = fake_run(tmp_path, {1: {"T/0": "pass"}})
+    monkeypatch.setenv("WEAVER_TRAIN_CODEBENCH_STORE", str(tmp_path))
+    monkeypatch.setattr(cb, "load_tasks", lambda cfg, bench: ([{"task_id": "T/0"}], {"snapshot": "s"}))
+    monkeypatch.setattr(cb, "interpreter", lambda spec: "python")
+
+    class Reached(Exception):
+        pass
+
+    def base_model(cfg):
+        raise Reached
+    monkeypatch.setattr(cb, "base_model", base_model)
+    run = json.loads((out / "RUN.json").read_text())
+    spec = cb.bench_spec(CFG, "humanevalplus")
+    run["validate"] = {"ok": True, "excluded": spec.get("exclude", {})}
+    for engine, own in ((None, True), (CFG["engine"], True), ("another-engine", False)):
+        (out / "RUN.json").write_text(json.dumps({**run, **({"engine": engine} if engine else {})}))
+        (out / "report.json").unlink(missing_ok=True)
+        if own:
+            assert cb.main(["report", "run"]) == 0 and (out / "report.json").exists()
+            with pytest.raises(Reached):
+                cb.main(["generate", "run", "--thinking", "off", "--pass", "2"])
+        else:
+            assert cb.main(["report", "run"]) == 1 and not (out / "report.json").exists()
+            assert cb.main(["generate", "run", "--thinking", "off", "--pass", "2"]) == 1
+            assert capsys.readouterr().err.count("is a run of the engine another-engine") == 2
+        capsys.readouterr()
+
+
 def test_report_pass_at_1_and_determinism(tmp_path):
     out = fake_run(tmp_path, {1: {"A/0": "pass", "A/1": "fail"}, 2: {"A/0": "pass", "A/1": "pass"}})
     rep = cb.report(CFG, out)

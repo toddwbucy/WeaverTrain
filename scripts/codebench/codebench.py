@@ -740,6 +740,16 @@ def start_run(out: Path, bench: str, snap: dict, python: str) -> dict:
                       programs=program_python(python))
 
 
+def require_own_run(cfg: dict, out: Path) -> None:
+    """CB-RECORD: generate and report are this engine's own steps. A run that another program began
+    (dory.py, inkling.py) names its engine in RUN.json, and that program has its own generate and
+    report. score, validate and sandbox-check are shared and take any run."""
+    path = out / "RUN.json"
+    engine = json.loads(path.read_text(encoding="utf-8")).get("engine") if path.exists() else None
+    require(engine in (None, cfg["engine"]),
+            f"CB-RECORD: {out.name} is a run of the engine {engine}, not of {cfg['engine']}; use that engine's program")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("step", choices=["sandbox-check", "validate", "generate", "score", "report"])
@@ -755,6 +765,7 @@ def main(argv=None) -> int:
     out = run_dir(a.run)
     try:
         if a.step == "report":
+            require_own_run(cfg, out)
             rep = report(cfg, out)
             (out / "report.json").write_text(json.dumps(rep, indent=1), encoding="utf-8")
             if a.record:
@@ -798,6 +809,7 @@ def main(argv=None) -> int:
             require(ok, f"CB-VALIDATE: the canonical solutions that fail {failed} are not the excluded "
                         f"{sorted(excluded)}, or some fail their base test {v.get('base_failed')}")
         elif a.step == "generate":
+            require_own_run(cfg, out)
             require((run.get("validate") or {}).get("ok") and run["validate"]["excluded"] == spec.get("exclude", {}),
                     "CB-CALL: validate first; every canonical solution but the excluded must pass")
             require(run.get("sandbox"), "CB-CALL: sandbox-check first")
