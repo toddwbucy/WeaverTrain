@@ -123,7 +123,13 @@ class Server:
                 self.stop()
                 raise ServerError("HG-SERVER: llama-server not ready in time")
             time.sleep(1)
-        facts = self.log_facts()
+        try:
+            facts = self.log_facts()
+        except BaseException:
+            # start() runs inside __enter__, so __exit__ does not run when it raises: a server that
+            # is up and then refused (the card, the build, the adapter) would stay alive on the card.
+            self.stop()
+            raise
         self.build_info = facts["build_info"]
         return {"ready_seconds": round(time.time() - t0, 2), "cuda_index": index, **facts}
 
