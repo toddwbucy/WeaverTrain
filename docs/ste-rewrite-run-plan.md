@@ -44,6 +44,7 @@ The full model SHA256 and template hash belong in the procedure record.
 
 [WeaverAgent PR 448][fold-pr] gives the folded file at
 `docs/crates/weaver-harness/Loops/ste-conversion-prompt.txt`.
+On WeaverAgent's main it is at `docs/crates/weaver-coordinator/Loops/` since 2026-12-29, with the same bytes.
 The operator [approved its exact bytes][prompt-approval] on 2026-11-03.
 Its SHA256 is:
 

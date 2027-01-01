@@ -12,7 +12,7 @@
 #              afterwards the installed set must match it exactly (--update-lock to
 #              accept a deliberate change)
 #   verify     scripts/verify_env.py: run each CUDA kernel against its reference, check
-#              transformers binds the kernels for both model families, import Unsloth.
+#              transformers binds the Mamba kernels (nemotron_h), import Unsloth.
 #              Skipped when it already passed for this exact lock + driver (--reverify)
 #   models     scripts/fetch_artifacts.py --set models: download pinned revisions, check
 #              against the publisher's digests and manifests/models/*.json, stage the

@@ -1,7 +1,7 @@
 # vLLM serving configuration for the STE100 data conversion. vllm-serve/serve.py reads it,
-# verifies the model tree against its manifest, then starts `vllm serve`. Every
-# conversion run record copies the effective values. Change values here, not on the
-# command line, so the record and the config agree.
+# verifies the model tree against its manifest, then starts `vllm serve`. serve.py
+# writes the effective values to a serve record, and a conversion run record names that
+# file. Change values here, not on the command line, so the record and the config agree.
 
 model = "nemotron-3-nano-30b-a3b"     # an entry in config/models.toml
 served_model_name = "nemotron-3-nano-30b-a3b"
