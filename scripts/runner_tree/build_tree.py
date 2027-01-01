@@ -105,6 +105,11 @@ class Stop(Exception):
     """The build stops, with one line saying why."""
 
 
+def not_read(error):
+    """For os.walk, which passes over a folder that it cannot list and says nothing unless it is told to."""
+    raise Stop(f"cannot list {error.filename}: {error.strerror}")
+
+
 def sha256_file(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -183,11 +188,11 @@ def copy_tree(source, dest_root, dest_rel, origin, left_out, jobs):
     """Step 3: `source`'s content beneath `dest_root/dest_rel`, bytes copied, no
     __pycache__ folder, nothing overwritten."""
     files = []
-    for here, dirs, names in os.walk(source):
+    for here, dirs, names in os.walk(source, onerror=not_read):
         for d in sorted(dirs):
             if d == "__pycache__":
                 sub = os.path.relpath(os.path.join(here, d), source)
-                for _, _, inner in os.walk(os.path.join(here, d)):
+                for _, _, inner in os.walk(os.path.join(here, d), onerror=not_read):
                     left_out.extend(("__pycache__", origin, f"{dest_rel}/{sub}/{n}") for n in sorted(inner))
         dirs[:] = sorted(d for d in dirs if d != "__pycache__")
         rel_here = os.path.relpath(here, source)
@@ -261,7 +266,7 @@ def apply_format(tree, forced):
     """Step 5: what the format forces, and the modes. Answers the count of ELF files kept."""
     root = os.path.realpath(tree)
     elf_count = 0
-    for here, dirs, files in os.walk(tree):
+    for here, dirs, files in os.walk(tree, onerror=not_read):
         for n in sorted(dirs + files):
             full = os.path.join(here, n)
             rel = os.path.relpath(full, tree)
@@ -298,7 +303,7 @@ def apply_format(tree, forced):
     # another kind, an entry with a name that is not printable) may have been its target. So the
     # links are read once more, each followed to its end: one that names nothing now goes too,
     # and with it every link that led to it.
-    dangling = sorted(os.path.join(here, n) for here, dirs, files in os.walk(tree) for n in dirs + files
+    dangling = sorted(os.path.join(here, n) for here, dirs, files in os.walk(tree, onerror=not_read) for n in dirs + files
                       if os.path.islink(os.path.join(here, n)) and not os.path.exists(os.path.join(here, n)))
     for full in dangling:
         forced.append(("link-absolute-or-outside-or-dangling", f"{os.path.relpath(full, tree)} -> {ascii(os.readlink(full))[1:-1]}"))
@@ -328,7 +333,7 @@ def check_pth(tree, lists):
 def scan_for(tree, needles, lists, jobs):
     """Every file holding one of `needles` (a box path, say), listed and left as it is."""
     paths = []
-    for here, dirs, files in os.walk(tree):
+    for here, dirs, files in os.walk(tree, onerror=not_read):
         dirs.sort()
         paths += [os.path.join(here, n) for n in sorted(files) if not os.path.islink(os.path.join(here, n))]
     wanted = [n.encode() for n in needles]
@@ -434,7 +439,7 @@ def compile_pyc(archive, tree, work, lists, prefix, jobs):
     tool = os.path.join(work, "tool")
     write_interpreter(archive, tool, [])
     sources = []
-    for here, dirs, files in os.walk(tree):
+    for here, dirs, files in os.walk(tree, onerror=not_read):
         dirs.sort()
         sources += [os.path.relpath(os.path.join(here, n), tree) for n in files
                     if n.endswith(".py") and os.path.isfile(os.path.join(here, n))]
@@ -466,7 +471,7 @@ def compile_pyc(archive, tree, work, lists, prefix, jobs):
         logs = list(pool.map(one, enumerate(chunks)))
     with open(os.path.join(lists, "pyc-compile-output.txt"), "wb") as f:
         f.write(b"".join(logs))
-    for here, dirs, files in os.walk(tool):
+    for here, dirs, files in os.walk(tool, onerror=not_read):
         if "__pycache__" in dirs:
             raise Stop("the compiling interpreter wrote a .pyc file of its own")
     compiled, failed = 0, []
@@ -478,7 +483,7 @@ def compile_pyc(archive, tree, work, lists, prefix, jobs):
         else:
             failed.append(rel)
     count = 0
-    for here, dirs, files in os.walk(tree):
+    for here, dirs, files in os.walk(tree, onerror=not_read):
         if os.path.basename(here) == "__pycache__":
             os.chmod(here, 0o755)
             for n in files:
@@ -500,7 +505,7 @@ def compile_pyc(archive, tree, work, lists, prefix, jobs):
 def manifest_rows(tree, jobs):
     """Step 7: (path, kind, value, mode) for every entry, sorted by path in byte order."""
     rows, files = [], []
-    for here, dirs, names in os.walk(tree):
+    for here, dirs, names in os.walk(tree, onerror=not_read):
         for n in dirs + names:
             full = os.path.join(here, n)
             rel = os.path.relpath(full, tree).replace(os.sep, "/")
