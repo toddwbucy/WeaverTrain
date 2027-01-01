@@ -41,9 +41,13 @@ def archive_rows(path):
     return rows
 
 
+def not_read(error):
+    raise SystemExit(f"cannot list {error.filename}: {error.strerror}; the folder is not compared")
+
+
 def installed_rows(root):
     rows = {}
-    for here, dirs, files in os.walk(root):
+    for here, dirs, files in os.walk(root, onerror=not_read):
         for n in dirs + files:
             full = os.path.join(here, n)
             rel = os.path.relpath(full, root)

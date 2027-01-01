@@ -138,6 +138,11 @@ def let_in(python: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
 
 def command(limits: dict, python: str, work: Path, word: int) -> list[str]:
     """WORD is the open file on which the sandbox's first process says what it did."""
+    if not os.path.isabs(python):
+        # The sandbox's first process changes folder before the interpreter starts. A path from the caller's
+        # folder then names nothing there, and the run was answered as the program's own exit:127. A bare
+        # name was looked up in the sandbox's PATH, and the system's interpreter ran in place of the one meant.
+        raise SandboxError(f"CB-SANDBOX: the interpreter {python} is not named by its whole path")
     mib = 2**20
     return ["unshare", "-r", "-n", "-m", "-p", "-f", "-i", "-u", "--mount-proc", "--kill-child",
             SYSTEM_PYTHON, "-I", str(INIT), str(work), "--word", str(word), *(a for flag, paths in zip(("--ro", "--link"), let_in(python)) for p in paths for a in (flag, p)), "--",

@@ -2,8 +2,7 @@
 # verifies the model tree against its manifest, then starts `vllm serve`. serve.py
 # writes the effective values to a serve record under $WEAVER_TRAIN_STATE_DIR/vllm, or
 # under the repository's var/vllm when that variable is not set. A conversion run record
-# names the newest serve record of the repository's var/vllm and looks nowhere else: with
-# the state folder in another place it names an older record, or none. Change values
+# names the newest serve record of that same folder. Change values
 # here, not on the command line, so the record and the config agree.
 
 model = "nemotron-3-nano-30b-a3b"     # an entry in config/models.toml
