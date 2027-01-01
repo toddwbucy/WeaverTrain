@@ -87,6 +87,27 @@ def test_a_key_after_a_break_in_json_kept_as_a_string_is_found(tmp_path):
     assert {h["uuid"]: h["keys"] for h in out["hits"]} == {"commit": ["base_commit"], "id": ["instance_id"], "twice": ["base_commit"]}
 
 
+def test_a_key_after_a_unicode_escape_in_json_kept_as_a_string_is_found(tmp_path):
+    """JSON inside a string writes a character that is not ASCII, or a control character, as backslash, u and four
+    hex digits. Decoded once, the six letters stand right before the key and the last digit joins it."""
+    gaps = {"line": "\u2028", "space": "\u00a0", "arrow": "\u2192", "unit": "\x1f", "pair": "\U0001f600"}
+    inner = {f"{name}-{key}": json.dumps({"text": f"see{gap}{text}"}) for name, gap in gaps.items()
+             for key, text in (("commit", "a" * 40), ("id", "acme__widget-42"))}
+    inner["written-commit"] = '{"command": "git checkout\\u000A' + "a" * 40 + '"}'     # a line break written as \u000A
+    inner["twice-id"] = json.dumps({"arguments": json.dumps({"note": "see\u2028acme__widget-42"})})
+    out = contamination.match([SWE_TASK], read_back(tmp_path, inner))
+    want = {u: ["base_commit" if u.endswith("commit") else "instance_id"] for u in inner}
+    assert {h["uuid"]: h["keys"] for h in out["hits"]} == want
+
+
+def test_a_github_reference_with_escaped_slashes_in_json_kept_as_a_string_is_found(tmp_path):
+    """JSON may write a slash as backslash and slash. Decoded once, the reference still holds the backslashes."""
+    once = '{"url": "https:\\/\\/github.com\\/acme\\/widget\\/pull\\/42"}'
+    inner = {"once": once, "twice": json.dumps({"arguments": once}), "issue": '{"see": "github.com\\/org\\/rr\\/issues\\/5"}'}
+    out = contamination.match([SWE_TASK, MSB_TASK], read_back(tmp_path, inner))
+    assert {h["uuid"]: h["keys"] for h in out["hits"]} == {u: ["github_ref"] for u in inner}
+
+
 def test_a_key_after_a_backslash_that_is_no_escape_is_found(tmp_path):
     """The text as it is decoded is searched too: here the commit's first letter is the b after the backslash."""
     out = contamination.match([MSB_TASK], read_back(tmp_path, {"path": "see objects\\" + "b" * 40}))
@@ -95,7 +116,8 @@ def test_a_key_after_a_backslash_that_is_no_escape_is_found(tmp_path):
 
 def test_a_longer_id_or_commit_is_still_no_match(tmp_path):
     near = {"n1": "xacme__widget-42 and acme__widget-421", "n2": "a" * 41, "n3": "the path C:\\new\\" + "a" * 41,
-            "n4": "the path C:\\new\\xacme__widget-42"}
+            "n4": "the path C:\\new\\xacme__widget-42", "n5": json.dumps({"text": "caf\u00e9" + "a" * 41}),
+            "n6": json.dumps({"text": "see\u2028xacme__widget-42"}), "n7": '{"url": "github.com\\/acme\\/widget\\/pull\\/420"}'}
     assert contamination.match([SWE_TASK], read_back(tmp_path, near))["hits"] == []
 
 

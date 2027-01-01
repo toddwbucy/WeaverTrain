@@ -25,7 +25,8 @@ not searched in the JSON text of the example. There a line break or a tab is two
 backslash and n or t, and the letter joins the key: the commit has no word boundary before it, and
 the id is read one letter too long. An example can also hold JSON inside a string (a tool call's
 arguments). So the text is searched a second time with each such pair of letters, left after
-decoding, read as a space.
+decoding, read as a space. The same is done for a character written as backslash, u and four hex
+digits, and a slash written as backslash and slash is read as a slash.
 
 Repo overlap (same owner/repo, case-insensitive) is counted but is not a match: it
 says where a match could be, not that the task is there.
@@ -63,7 +64,11 @@ GHREF = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/(\d+)", re.I)
 # is taken for a break as well. That can only add a hit: the example is dropped from training, and
 # no key is lost. To decode only strings that parse as JSON would lose a key in a piece of JSON
 # that does not parse (a cut tool output, JSON in a log line), which is the worse side for a filter.
-ESCAPE = re.compile(r"\\+[nrtfvb]")
+# JSON in a string also writes a character that is not ASCII, or a control character, as backslash,
+# u and four hex digits: its last digit joins the key in the same way. Read as a space too, it can
+# only add a hit. A slash may be written as backslash and slash, inside a GitHub reference.
+ESCAPE = re.compile(r"\\+(?:[nrtfvb]|u[0-9a-fA-F]{4})")
+ESCAPED_SLASH = re.compile(r"\\+/")
 
 
 def norm(text: str) -> str:
@@ -173,7 +178,7 @@ def match(raw_tasks: list[dict], rows) -> dict:
     for uuid, repo, users, raw in rows:
         n += 1
         if "\\" in raw:  # JSON kept inside a string: search its escaped breaks as spaces too
-            raw = raw + "\n" + ESCAPE.sub(" ", raw)
+            raw = raw + "\n" + ESCAPED_SLASH.sub("/", ESCAPE.sub(" ", raw))
         repo_l = (repo or "").lower()
         if repo_l:
             repo_rows[repo_l] += 1
