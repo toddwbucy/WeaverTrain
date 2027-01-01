@@ -143,6 +143,21 @@ def test_cli(snapshot, tmp_path, capsys):
     assert rec.sampler == {"temperature": 0.7} and rec.config["runner"] == "tests.test_bench:parity_runner"
 
 
+def test_cli_refuses_half_an_adapter(snapshot, tmp_path, capsys):
+    """--adapter-name without --adapter-hash was dropped without a word: a trained run recorded as untrained."""
+    d, p, m = snapshot
+    base = [str(d), str(p), "--runner", "tests.test_bench:parity_runner", "--model-name", "tiny", "--model-hash", "m" * 64]
+    for k, half in enumerate((["--adapter-name", "lora-1"], ["--adapter-hash", "a" * 64])):
+        out = tmp_path / f"half-{k}"
+        assert bench.main([*base, *half, "--out", str(out)]) == 1
+        assert "refused" in capsys.readouterr().err and not out.exists()
+    out = tmp_path / "whole"
+    assert bench.main([*base, "--adapter-name", "lora-1", "--adapter-hash", "a" * 64, "--out", str(out)]) == 0
+    assert mf.load_run(out / "rep-00" / "run.json").adapter == {"name": "lora-1", "tree_hash": "a" * 64}
+    out = tmp_path / "none"
+    assert bench.main([*base, "--out", str(out)]) == 0 and mf.load_run(out / "rep-00" / "run.json").adapter is None
+
+
 def test_default_runner_identity_is_module_qualified():
     assert bench.runner_identity(parity_runner) == f"{__name__}:parity_runner"
     for unnamed in (lambda t, **k: {}, type("R", (), {"__call__": lambda s, t, **k: {}})()):
