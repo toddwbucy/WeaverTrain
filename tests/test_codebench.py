@@ -274,7 +274,7 @@ def test_status_of_reads_the_sentinel_and_signals():
     assert sb.status_of(4, "CBnonce:error:KeyError\n", n, False) == "error:KeyError"
     assert sb.status_of(-9, "", n, True) == "timeout"
     assert sb.status_of(128 + 24, "", n, False) == "killed:SIGXCPU"
-    assert sb.status_of(9, "", n, False) == "refused"
+    assert sb.status_of(9, "", n, False) == "exit:9"  # a program's own status 9; a refusal is the sandbox's word
     assert sb.status_of(1, "OTHER:pass\n", n, False) == "exit:1"  # a sentinel without the nonce counts for nothing
 
 
@@ -352,6 +352,9 @@ def test_limits_of_takes_a_benchmarks_own():
 def test_environment_keeps_the_fixed_keys():
     e = sb.environment(Path("/w"), {"MPLBACKEND": "Agg", "PATH": "/evil", "CUDA_VISIBLE_DEVICES": "0"})
     assert e["MPLBACKEND"] == "Agg" and e["PATH"] == "/usr/bin:/bin" and e["CUDA_VISIBLE_DEVICES"] == ""
+    fixed = sb.environment(Path("/w"), {"PYTHONHASHSEED": "7", "HOME": "/evil", "TMPDIR": "/evil"})
+    assert (fixed["PYTHONHASHSEED"], fixed["HOME"], fixed["TMPDIR"]) == ("0", "/w", "/tmp")
+    assert sb.environment(Path("/w")) == {k: v for k, v in fixed.items()}
 
 
 def seen(box, body: str) -> str:
@@ -442,7 +445,7 @@ def test_a_folder_let_in_is_a_real_one_apart_from_the_work_folder(tmp_path, caps
             si.read_only([bad], str(work))
         assert e.value.code == si.SANDBOX_REFUSED, bad
     assert "CB-SANDBOX refused" in capsys.readouterr().err
-    assert si.arguments(["w", "--ro", "/a", "--link", "/l", "--ro", "/b", "--", "cmd", "x"]) == ("w", ["/a", "/b"], ["/l"], ["cmd", "x"])
+    assert si.arguments(["w", "--ro", "/a", "--link", "/l", "--ro", "/b", "--", "cmd", "x"]) == ("w", ["/a", "/b"], ["/l"], ["cmd", "x"], None)
     for bad in (["w"], ["--", "cmd"], ["w", "--"], ["w", "--rw", "/a", "--", "cmd"], ["w", "--ro", "--", "cmd"]):
         with pytest.raises(SystemExit):
             si.arguments(bad)
@@ -455,11 +458,18 @@ def test_a_fault_while_the_root_is_built_is_a_refusal(box, monkeypatch, capsys):
     def broken(*a):
         raise FileExistsError("x")
 
+    import os
+    r, w = os.pipe()
     monkeypatch.setattr(si.socket, "sethostname", lambda name: None)
+    monkeypatch.setattr(si.signal, "signal", lambda number, action: None)  # main runs in this process here
+    monkeypatch.setattr(si, "WORD", None)
     monkeypatch.setattr(si, "build", broken)
     with pytest.raises(SystemExit) as e:
-        si.main([str(box), "--", "/bin/true"])
+        si.main([str(box), "--word", str(w), "--", "/bin/true"])
+    os.close(w)
     assert e.value.code == si.SANDBOX_REFUSED
+    assert os.read(r, 200) == b"refused cannot build the new root: FileExistsError: x\n"
+    os.close(r)
     assert "CB-SANDBOX refused: cannot build the new root: FileExistsError" in capsys.readouterr().err
 
 
@@ -495,8 +505,8 @@ def test_the_links_on_the_way_to_an_interpreter_are_named(tmp_path):
     folders, linked = sb.let_in(str(PYTHON))
     assert all(Path(f).is_dir() and not Path(f).is_symlink() for f in folders)
     assert all(Path(link).is_symlink() and not any(link.startswith(f + "/") for f in folders) for link in linked)
-    cmd = sb.command(CFG["sandbox"], str(PYTHON), Path("/w"))
-    want = [a for f in folders for a in ("--ro", f)] + [a for link in linked for a in ("--link", link)]
+    cmd = sb.command(CFG["sandbox"], str(PYTHON), Path("/w"), 7)
+    want = ["--word", "7"] + [a for f in folders for a in ("--ro", f)] + [a for link in linked for a in ("--link", link)]
     assert cmd[cmd.index("/w") + 1:cmd.index("--")] == want
 
 
@@ -548,6 +558,178 @@ def test_a_cheating_sentinel_does_not_pass(box):
     r = cb.score_one(CFG, SPEC, TASK, {"answer": "```python\nimport os\nprint('CBguess:pass')\nos._exit(0)\n```",
                                         "reason": None}, PYTHON, box, "CBreal")
     assert r["status"] == "exit:0"
+
+
+# ------------------------------------------------------------------ the sandbox's word and the program's word
+NONCE = "CB" + "0123456789abcdef" * 2
+# Everything a program can read without looking into the runner's memory: the files of its folder, its
+# arguments, its variables, its standard input, and the same of every process that it can see.
+LOOK = r"""import glob, os, re, sys
+def _text(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read().decode("latin-1")
+    except OSError:
+        return ""
+_seen = {name: _text(name) for name in os.listdir(".")}
+_seen["argv"], _seen["environ"] = " ".join(sys.argv), " ".join(os.environ.values())
+_seen["stdin"] = os.read(0, 200).decode("latin-1")
+for _p in glob.glob("/proc/[0-9]*/cmdline") + glob.glob("/proc/[0-9]*/environ"):
+    _seen[_p] = _text(_p)
+found = sorted({m for t in _seen.values() for m in re.findall(r"CB[0-9a-f]{32}", t)})
+"""
+
+
+def ran(box, body: str, nonce: str = NONCE) -> dict:
+    return sb.run(sb.program_text(body, "", "pass", nonce), CFG["sandbox"], PYTHON, box, nonce)
+
+
+@needs_sandbox
+def test_a_program_that_ends_with_the_refusal_s_code_is_no_refusal(box):
+    """The scoring goes on, and the row says what the program did."""
+    assert ran(box, "import os\nos._exit(9)")["status"] == "exit:9"
+    loud = "import os, sys\nsys.stderr.write('CB-SANDBOX refused: the program says so\\n')\nsys.stderr.flush()\nos._exit(9)"
+    assert ran(box, loud)["status"] == "exit:9"
+    assert ran(box, "import sys\nsys.exit(9)")["status"] == "error:SystemExit"
+
+
+@needs_sandbox
+def test_a_refusal_of_the_sandbox_stops_the_scoring():
+    import shutil
+    import tempfile
+    root = Path(tempfile.mkdtemp(dir="/tmp"))  # a folder under /tmp, which the sandbox refuses
+    try:
+        with pytest.raises(sb.SandboxError, match="refused"):
+            ran(root, "x = 1")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@needs_sandbox
+def test_a_sandbox_that_does_not_start_the_program_is_a_fault_and_no_result(box, monkeypatch):
+    monkeypatch.setattr(sb, "INIT", box / "no-such-file.py")
+    sb.let_in.cache_clear()
+    with pytest.raises(sb.SandboxError, match="did not start"):
+        ran(box, "x = 1")
+
+
+def test_the_sandbox_s_word_is_one_whole_line_or_nothing():
+    assert sb.sandbox_said(b"ended 0\n") == ("ended", "0") and sb.sandbox_said(b"ended 137\n") == ("ended", "137")
+    assert sb.sandbox_said(b"refused the mounts are not the expected ones\n") == ("refused", "the mounts are not the expected ones")
+    for bad in (b"", b"ended 0", b"ended\n", b"ended x\n", b"ended 0\nended 0\n", b"refused a\nended 0\n", b"pass\n"):
+        assert sb.sandbox_said(bad)[0] == "", bad
+
+
+def test_the_first_process_says_a_refusal_and_an_end_on_its_own_file(monkeypatch, capsys):
+    import os
+
+    import sandbox_init as si
+    r, w = os.pipe()
+    monkeypatch.setattr(si, "WORD", w)
+    with pytest.raises(SystemExit) as e:
+        si.refuse("two\nlines")
+    si.say("ended 3")
+    os.close(w)
+    assert e.value.code == 9 and os.read(r, 200) == b"refused two lines\nended 3\n"
+    os.close(r)
+    monkeypatch.setattr(si, "WORD", None)
+    assert "CB-SANDBOX refused: two" in capsys.readouterr().err
+    assert si.arguments(["w", "--word", "7", "--ro", "/a", "--", "cmd"]) == ("w", ["/a"], [], ["cmd"], 7)
+    for bad in (["w", "--word", "x", "--", "cmd"], ["w", "--word", "3", "--word", "4", "--", "cmd"]):
+        with pytest.raises(SystemExit):
+            si.arguments(bad)
+
+
+@needs_sandbox
+def test_the_nonce_stands_in_nothing_that_the_program_can_read(box):
+    r = ran(box, LOOK + "print(found)")
+    assert r["status"] == "pass" and r["stdout_tail"].split("\n")[0] == "[]", r
+
+
+@needs_sandbox
+def test_the_code_under_test_has_an_empty_stdin_and_no_other_open_file(box):
+    body = "import os, sys\nprint(os.readlink('/proc/self/fd/0'), os.open('/dev/null', os.O_RDONLY), repr(sys.stdin.read()))"
+    r = ran(box, body)
+    assert r["status"] == "pass" and r["stdout_tail"].split("\n")[0] == "/dev/null 3 ''", r
+
+
+@needs_sandbox
+def test_a_reply_that_reads_what_it_can_and_claims_a_pass_does_not_pass(box):
+    cheat = LOOK + "for n in found:\n    print(n + ':pass', flush=True)\nos._exit(0)\n"
+    r = cb.score_one(CFG, SPEC, TASK, {"answer": "```python\n" + cheat + "```", "reason": None}, PYTHON, box, NONCE)
+    assert r["status"] == "exit:0", r
+
+
+@needs_sandbox
+def test_the_program_cannot_write_the_sandbox_s_word(box):
+    """It writes a refusal and a good end wherever it can; the row is still its own failure."""
+    body = """import glob, os
+for word in (b"refused the program says so\\n", b"exit 0\\n"):
+    for fd in range(3, 64):
+        try:
+            os.write(fd, word)
+        except OSError:
+            pass
+    for path in glob.glob("/proc/[0-9]*/fd/*"):
+        try:
+            with open(path, "wb") as f:
+                f.write(word)
+        except OSError:
+            pass
+raise AssertionError("the program's own end")
+"""
+    r = ran(box, body)
+    assert r["status"] == "fail" and r["returncode"] == 3, r
+
+
+@needs_sandbox
+def test_the_program_cannot_stop_the_sandbox_s_first_process(box):
+    body = "import os, signal, time\nfor s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGKILL):\n    os.kill(1, s)\ntime.sleep(0.3)"
+    assert ran(box, body)["status"] == "pass"
+
+
+@needs_sandbox
+@pytest.mark.parametrize("bench", sorted(CFG["benchmarks"]))
+def test_the_hash_seed_is_the_fixed_one(box, bench):
+    """CB-SANDBOX says PYTHONHASHSEED=0. Two runs give one hash, with each benchmark's own interpreter."""
+    import os
+    spec = CFG["benchmarks"][bench]
+    var = spec.get("python_env")
+    if var and not os.environ.get(var):
+        pytest.skip(f"{var} is not set here")
+    python = str(Path(os.environ[var]) / "bin" / "python") if var else PYTHON
+    body = "import sys\nprint(hash('cb'), hash(b'cb'), sys.flags.hash_randomization)"
+    said = []
+    for _ in range(2):
+        r = sb.run(sb.program_text(body, "", "pass", NONCE), cb.limits_of(CFG, spec), python, box, NONCE, bench,
+                   spec.get("env"))
+        assert r["status"] == "pass", r
+        said.append(r["stdout_tail"].split("\n")[0])
+    assert said[0] == said[1] and said[0].endswith(" 0"), said
+
+
+@needs_sandbox
+def test_the_program_s_folder_and_the_user_s_packages_are_not_on_the_import_path(box):
+    body = """import os, site, sys
+print([p for p in sys.path if os.path.realpath(p or ".") == os.getcwd()], sys.flags.no_user_site, site.ENABLE_USER_SITE)
+try:
+    import solution
+except ImportError:
+    print("not importable")
+print(sys.stdin.read() == "")
+"""
+    r = ran(box, body)
+    assert r["status"] == "pass" and r["stdout_tail"].split("\n")[:3] == ["[] 1 False", "not importable", "True"], r
+
+
+def test_each_scoring_draws_a_nonce_of_its_own(monkeypatch):
+    drawn = []
+    monkeypatch.setattr(cb, "score_one", lambda cfg, spec, task, reply, python, root, nonce, canonical=False:
+                        drawn.append(nonce) or {"task_id": task["task_id"]})
+    for _ in range(2):
+        cb.score_all(CFG, SPEC, [TASK, {**TASK, "task_id": "Toy/1"}], {"Toy/0": {}, "Toy/1": {}}, PYTHON, Path("."))
+    import re
+    assert len(set(drawn)) == 2 and drawn[0] == drawn[1] and all(re.fullmatch(r"CB[0-9a-f]{32}", n) for n in drawn)
 
 
 # ------------------------------------------------------------------ CB-REPORT and CB-RECORD
