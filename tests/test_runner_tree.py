@@ -1,0 +1,140 @@
+"""The tools of scripts/runner_tree/ that read, build or measure a runner tree, on made-up
+trees (#111). CPU only. No tree of a run is read or changed."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import struct
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+TOOLS = REPO / "scripts" / "runner_tree"
+for p in (REPO / "scripts" / "codebench", TOOLS):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+import build_tree  # noqa: E402
+import codebench as cb  # noqa: E402
+import elf_facts  # noqa: E402
+import measure_imports  # noqa: E402
+import sandbox as sb  # noqa: E402
+import validate_canonical  # noqa: E402
+import verify_tree  # noqa: E402
+
+not_root = pytest.mark.skipif(os.geteuid() == 0, reason="root lists every folder, so a folder that cannot be listed cannot be made here")
+
+
+def can_be_root_in_a_namespace() -> bool:
+    try:
+        return subprocess.run(["unshare", "-r", "true"], capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def manifest(path: Path, rows: list[tuple[str, str, str, str]]) -> None:
+    """A manifest as verify_tree.py reads it: three lines of head, then kind, value, mode and path."""
+    path.write_text("made-up\n-\n-\n" + "".join("\t".join(row) + "\n" for row in rows), encoding="ascii")
+
+
+def elf(needed=(), soname=None, runpath=None, rpath=None) -> bytes:
+    """A 64-bit little-endian x86_64 ELF file that holds a dynamic section and its strings, and no code."""
+    strings, entries = bytearray(b"\0"), []
+
+    def add(tag: int, text: str) -> None:
+        entries.append((tag, len(strings) if text else 0))
+        if text:
+            strings.extend(text.encode("ascii") + b"\0")
+
+    for name in needed:
+        add(1, name)
+    for tag, text in ((14, soname), (29, runpath), (15, rpath)):
+        if text is not None:
+            add(tag, text)
+    dynamic = b"".join(struct.pack("<qQ", tag, at) for tag, at in entries) + struct.pack("<qQ", 0, 0)
+    strings_at, dynamic_at = 64, 64 + len(strings)
+    sections_at = dynamic_at + len(dynamic)
+
+    def section(kind: int, at: int, size: int, link: int) -> bytes:
+        return struct.pack("<IIQQQQIIQQ", 0, kind, 0, 0, at, size, link, 0, 1, 0)
+
+    head = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9) + struct.pack("<HHIQQQIHHHHHH", 3, 62, 1, 0, 0, sections_at, 0, 64, 0, 0, 64, 3, 0)
+    return head + bytes(strings) + dynamic + section(0, 0, 0, 0) + section(3, strings_at, len(strings), 0) + section(6, dynamic_at, len(dynamic), 1)
+
+
+ELF_32_BIT = b"\x7fELF" + bytes([1, 1, 1]) + bytes(9) + struct.pack("<HH", 3, 3) + bytes(32)
+
+
+def put(path: Path, data: bytes) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def elf_summary(tree: Path, capsys) -> dict:
+    capsys.readouterr()
+    assert elf_facts.main([str(tree)]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def made_up_interpreter(root: Path) -> Path:
+    """A folder that a Python takes for its own: bin/python3.10 is a link to this test's interpreter,
+    and pyvenv.cfg names that one's home. Answers its site-packages. Nothing in it is compiled."""
+    real = Path(os.path.realpath(sys.executable))
+    site = root / "lib" / f"python{sys.version_info[0]}.{sys.version_info[1]}" / "site-packages"
+    site.mkdir(parents=True)
+    (root / "bin").mkdir()
+    (root / "bin" / "python3.10").symlink_to(real)
+    (root / "pyvenv.cfg").write_text(f"home = {real.parent}\n", encoding="utf-8")
+    for here, _, _ in os.walk(root):
+        os.chmod(here, 0o755)
+    return site
+
+
+def compiled(root: Path) -> list[str]:
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.name == "__pycache__" or p.suffix == ".pyc")
+
+
+# ------------------------------------------------------------------ verify_tree.py
+@not_root
+def test_a_tree_with_a_folder_that_cannot_be_listed_is_not_called_equal(tmp_path):
+    """#111, 1: a file added inside a folder that cannot be listed was not seen, and the tree was "equal"."""
+    tree = tmp_path / "tree"
+    put(tree / "open.txt", b"x").chmod(0o644)
+    put(tree / "shut" / "added.txt", b"added after the manifest was written")
+    manifest(tmp_path / "m", [("file", hashlib.sha256(b"x").hexdigest(), "0644", "open.txt"), ("dir", "-", "0311", "shut")])
+    os.chmod(tree / "shut", 0o311)
+    try:
+        with pytest.raises(SystemExit) as stop:
+            verify_tree.main([str(tree), str(tmp_path / "m")])
+    finally:
+        os.chmod(tree / "shut", 0o755)
+    assert stop.value.code not in (0, None) and "shut" in str(stop.value.code)
+
+
+def test_a_tree_that_is_not_there_is_not_called_equal(tmp_path):
+    """#111, 1: a path that does not exist, with a manifest of no rows, was "equal"."""
+    manifest(tmp_path / "m", [])
+    with pytest.raises(SystemExit) as stop:
+        verify_tree.main([str(tmp_path / "no-such-tree"), str(tmp_path / "m")])
+    assert stop.value.code not in (0, None) and "no-such-tree" in str(stop.value.code)
+
+
+def test_a_tree_that_is_its_manifest_is_equal_and_a_changed_one_is_not(tmp_path, capsys):
+    """What the mend must keep: the answer for a tree that can be read."""
+    tree = tmp_path / "tree"
+    put(tree / "lib" / "a.txt", b"a").chmod(0o644)
+    (tree / "lib").chmod(0o755)
+    (tree / "lib" / "link").symlink_to("a.txt")
+    rows = [("dir", "-", "0755", "lib"), ("file", hashlib.sha256(b"a").hexdigest(), "0644", "lib/a.txt"), ("link", "a.txt", "-", "lib/link")]
+    manifest(tmp_path / "m", rows)
+    assert verify_tree.main([str(tree), str(tmp_path / "m")]) == 0
+    put(tree / "lib" / "b.txt", b"b")
+    assert verify_tree.main([str(tree), str(tmp_path / "m")]) == 1
+    assert "added\tlib/b.txt" in capsys.readouterr().out
