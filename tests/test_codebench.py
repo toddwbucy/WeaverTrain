@@ -598,6 +598,7 @@ def test_the_root_is_changed_by_a_program_named_by_its_whole_path(monkeypatch):
 
 def test_a_system_program_is_taken_from_sbin_where_bin_does_not_hold_it(tmp_path, monkeypatch):
     import sandbox_init as si
+    assert si.PROGRAM_FOLDERS == ("/usr/bin", "/usr/sbin")  # the folder that PATH names comes first
     for folder in ("bin", "sbin"):
         (tmp_path / folder).mkdir()
     (tmp_path / "sbin" / "pivot_root").write_text("#!/bin/sh\n")
