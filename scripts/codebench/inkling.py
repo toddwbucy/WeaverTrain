@@ -252,6 +252,12 @@ def main(argv=None) -> int:
         require(len(a.run) == 1, "INKLING: one run")
         out = cb.run_dir(a.run[0])
         require(out.name.startswith("inkling-"), "INKLING: a run's name starts inkling-")
+        # A run holds one effort. inkling_low.py writes the effort into the run's record; the resume
+        # check of a pass compares the decode and server tables, and the effort is in neither.
+        recorded = (json.loads((out / "RUN.json").read_text(encoding="utf-8")).get("effort")
+                    if (out / "RUN.json").exists() else None)
+        require(recorded in (None, cfg["thinking"]["on"]),
+                f"INKLING-EFFORT: {out.name} is a run at effort {recorded}; this command asks {cfg['thinking']['on']}")
         if a.step == "report":
             run = json.loads((out / "RUN.json").read_text(encoding="utf-8"))
             require(run.get("engine") == cfg["engine"], f"INKLING-ENGINE: {out.name} is a run of {run.get('engine')}")
