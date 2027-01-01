@@ -3,15 +3,16 @@
     python3 -I elf_facts.py TREE [OUT.json]
 
 - the count of ELF files, by class, machine and type;
-- every DT_NEEDED name, split into those a file of the tree provides (by DT_SONAME
-  or by file name) and those nothing in the tree provides, each with the count of
-  files that need it;
+- every DT_NEEDED name, split into those a file of the tree provides (by DT_SONAME,
+  by file name, or by the name of a link to it) and those nothing in the tree
+  provides, each with the count of files that need it;
 - every DT_NEEDED name that holds a slash or a `$`, with the files that carry it;
 - every (file, DT_NEEDED name) where a file of that name stands in the tree but in
-  none of the folders the needing file's own search path names: its DT_RUNPATH, or
-  with none its DT_RPATH and then bin/python3.10's DT_RPATH. The loader still finds
-  such a library when the module that imports the needing file has loaded it
-  already; a walk that takes the needing file alone does not;
+  none of the folders the needing file's own search path names: its DT_RUNPATH, also
+  an empty one, or with none its DT_RPATH and then bin/python3.10's DT_RPATH. A name
+  stands in a folder as an ELF file or as a link to an ELF file of the tree. The
+  loader still finds such a library when the module that imports the needing file
+  has loaded it already; a walk that takes the needing file alone does not;
 - the highest GLIBC_x.y symbol version any file needs (.gnu.version_r), which is the
   lowest glibc the tree runs on, with the files that need it, and the same for
   GLIBCXX and CXXABI where libstdc++ is outside the tree.
@@ -28,8 +29,9 @@ def read_elf(path):
         data = f.read()
     if data[:4] != b"\x7fELF":
         return None
-    out = {"class": data[4], "data": data[5], "needed": [], "soname": None, "runpath": None, "rpath": None,
-           "versions": {}}
+    # A file cut short after the magic has no class or data byte: it is counted, and nothing more is read.
+    out = {"class": data[4] if len(data) > 4 else None, "data": data[5] if len(data) > 5 else None,
+           "needed": [], "soname": None, "runpath": None, "rpath": None, "versions": {}}
     if len(data) < 64 or data[4] != 2 or data[5] != 1:
         out["machine"] = out["type"] = None
         return out
@@ -92,7 +94,16 @@ def main(argv):
                     continue
             facts[os.path.relpath(full, tree)] = read_elf(full)
     kinds = collections.Counter(f"class {e['class']} machine {e['machine']} type {e['type']}" for e in facts.values())
-    provided = set()
+    # A name is also provided where it stands as a link to an ELF file of the tree. A link that
+    # names nothing, or a file that is no ELF file, provides nothing.
+    root = os.path.realpath(tree)
+    links = collections.defaultdict(set)
+    for here, dirs, files in os.walk(tree):
+        for n in files:
+            full = os.path.join(here, n)
+            if os.path.islink(full) and os.path.relpath(os.path.realpath(full), root) in facts:
+                links[n].add(os.path.relpath(here, tree))
+    provided = set(links)
     for rel, e in facts.items():
         provided.add(os.path.basename(rel))
         if e["soname"]:
@@ -102,10 +113,8 @@ def main(argv):
     stands = collections.defaultdict(set)
     for rel in facts:
         stands[os.path.basename(rel)].add(os.path.dirname(rel))
-    for here, dirs, files in os.walk(tree):
-        for n in files:
-            if os.path.islink(os.path.join(here, n)):
-                stands[n].add(os.path.relpath(here, tree))
+    for n, where in links.items():
+        stands[n] |= where
 
     def folders(rel, paths):
         out = []
@@ -117,7 +126,8 @@ def main(argv):
     main_rpath = folders("bin/python3.10", (facts.get("bin/python3.10") or {}).get("rpath"))
     unreached = []
     for rel, e in facts.items():
-        search = folders(rel, e["runpath"]) if e["runpath"] else folders(rel, e["rpath"]) + main_rpath
+        # The loader takes DT_RPATH only where DT_RUNPATH is absent. An empty DT_RUNPATH is not absent.
+        search = folders(rel, e["runpath"]) if e["runpath"] is not None else folders(rel, e["rpath"]) + main_rpath
         for n in e["needed"]:
             if n in stands and not any(d in stands[n] for d in search):
                 unreached.append([rel, n])

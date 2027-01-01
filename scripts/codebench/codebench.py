@@ -133,7 +133,8 @@ def interpreter(spec: dict) -> str:
 
 def program_python(python: str = str(PYTHON)) -> dict:
     """CB-SANDBOX: the interpreter the programs run under, and what it carries."""
-    out = subprocess.run([python, "-I", "-c", "import sys, numpy; print(sys.version.split()[0], numpy.__version__)"],
+    # -B: the probe writes no bytecode into the interpreter's tree, which may be one that is compared with a manifest.
+    out = subprocess.run([python, "-I", "-B", "-c", "import sys, numpy; print(sys.version.split()[0], numpy.__version__)"],
                          capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"}, timeout=120)
     require(out.returncode == 0, f"CB-SANDBOX: {python} cannot import numpy: {out.stderr.strip()[-200:]}")
     version, numpy = out.stdout.split()

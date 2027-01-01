@@ -125,7 +125,7 @@ def links_met(path: str) -> list[str]:
 def let_in(python: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """What of PYTHON the program may read: its prefix and its base prefix as real folders, and the links
     outside these folders through which they and the interpreter are reached."""
-    out = subprocess.run([python, "-I", "-c", "import sys; print(sys.prefix); print(sys.base_prefix)"],
+    out = subprocess.run([python, "-I", "-B", "-c", "import sys; print(sys.prefix); print(sys.base_prefix)"],
                          capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"}, timeout=120)
     stated = out.stdout.split("\n")
     if out.returncode != 0 or len(stated) != 3 or not all(os.path.isabs(p) for p in stated[:2]):

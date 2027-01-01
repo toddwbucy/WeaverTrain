@@ -5,7 +5,7 @@ that no .pyc file is written, to compare a tree with .pyc files and one without.
 
 TREE holds bin/python3.10. SCRATCH is a new or empty folder, the working folder and
 HOME of each run. For each module (default: pandas, numpy, matplotlib.pyplot,
-sklearn, tensorflow) it runs `bin/python3.10 -I -c "import MODULE"`:
+sklearn, tensorflow) it runs `bin/python3.10 -I -B -c "import MODULE"`:
 
 - once unmeasured, so that a first-use cache outside the tree (matplotlib's font
   list) is not counted;
@@ -14,8 +14,10 @@ sklearn, tensorflow) it runs `bin/python3.10 -I -c "import MODULE"`:
   system's own libraries and the folder entries stay cached;
 - five times "warm", of which the median is given.
 
-Every directory of the tree is set 0555 for the run and 0755 again after it. The
-output is one JSON object.
+Every directory of the tree is set 0555 for the run and 0755 again after it, also
+when the run stops part of the way. For root a mode keeps nothing out, so each
+import also runs with -B: it reads the .pyc files that are there and writes none.
+The output is one JSON object.
 """
 import json
 import os
@@ -48,7 +50,7 @@ def drop_cache(tree):
 
 def run(tree, scratch, module):
     start = time.perf_counter()
-    done = subprocess.run([os.path.join(tree, "bin", "python3.10"), "-I", "-c", f"import {module}"],
+    done = subprocess.run([os.path.join(tree, "bin", "python3.10"), "-I", "-B", "-c", f"import {module}"],
                           cwd=scratch, env={"PATH": "/usr/bin:/bin", "HOME": scratch, "CUDA_VISIBLE_DEVICES": ""},
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     took = time.perf_counter() - start
@@ -63,8 +65,8 @@ def main(argv):
     os.makedirs(scratch, exist_ok=True)
     count = lambda suffix: sum(n.endswith(suffix) for _, _, files in os.walk(tree) for n in files)  # noqa: E731
     out = {"pyc_files_before": count(".pyc"), "seconds": {}}
-    set_dirs(tree, 0o555)
     try:
+        set_dirs(tree, 0o555)  # inside the try: a failure part of the way still sets the folders back
         for module in modules:
             run(tree, scratch, module)
             drop_cache(tree)

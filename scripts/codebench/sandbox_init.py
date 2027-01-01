@@ -45,6 +45,7 @@ SANDBOX_REFUSED = 9
 STAGE = "/tmp"  # the new root is built on a tmpfs mounted here, in this namespace alone
 SYSTEM = ("/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/usr/share", "/usr/include")
 LINKS = ("/bin", "/sbin", "/lib", "/lib64")
+PROGRAM_FOLDERS = ("/usr/bin", "/usr/sbin")  # where a system program that PATH may not name is looked for, in this order
 ETC_COPIED = ("ld.so.cache", "ld.so.conf", "ld.so.conf.d")
 ETC_WRITTEN = {"passwd": "root:x:0:0:root:/:/usr/sbin/nologin\nnobody:x:65534:65534:nobody:/:/usr/sbin/nologin\n",
                "group": "root:x:0:\nnobody:x:65534:\n",
@@ -106,6 +107,16 @@ def run(*cmd: str) -> bool:
 def must(what: str, *cmd: str) -> None:
     if not run(*cmd):
         refuse(f"cannot {what}")
+
+
+def system_program(name: str) -> str:
+    """NAME by its whole path. The sandbox's PATH is /usr/bin:/bin, and a system keeps pivot_root in
+    /usr/sbin where that folder is not a link to /usr/bin."""
+    for folder in PROGRAM_FOLDERS:
+        path = f"{folder}/{name}"
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    refuse(f"no program {name} in {' or '.join(PROGRAM_FOLDERS)}")
 
 
 def bind(source: str, target: str, writable: bool = False) -> None:
@@ -225,7 +236,7 @@ def build(work: str, ro: list[str], linked: list[str]) -> dict:
 
 def change_root() -> None:
     """The new root becomes /, and the old root goes: nothing of it stays mounted."""
-    must("change the root", "pivot_root", STAGE, f"{STAGE}/{OLD}")
+    must("change the root", system_program("pivot_root"), STAGE, f"{STAGE}/{OLD}")
     os.chdir("/")
     must("let go of the old root", "umount", "-l", "/" + OLD)
     os.rmdir("/" + OLD)

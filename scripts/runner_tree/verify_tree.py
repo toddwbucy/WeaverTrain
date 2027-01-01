@@ -4,6 +4,8 @@ missing, no file's bytes or mode changed, no link's target changed.
     python3 -I verify_tree.py TREE MANIFEST
 
 Prints the counts and the first differing paths. Exit 0 only if the tree is its manifest.
+A tree that is not there, or a folder of it that cannot be listed, stops the check: what
+was not read is not called equal.
 """
 import concurrent.futures
 import hashlib
@@ -20,6 +22,10 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def not_read(error):
+    raise SystemExit(f"cannot list {error.filename}: {error.strerror}; the tree is not compared")
+
+
 def main(argv):
     tree, manifest = argv
     want = {}
@@ -28,7 +34,7 @@ def main(argv):
             kind, value, mode, path = line.split("\t")
             want[path] = (kind, value, mode)
     have, files = {}, []
-    for here, dirs, names in os.walk(tree):
+    for here, dirs, names in os.walk(tree, onerror=not_read):
         for n in dirs + names:
             full = os.path.join(here, n)
             rel = os.path.relpath(full, tree)

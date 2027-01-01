@@ -14,9 +14,13 @@ canonical=True, as the scorer's own validate step does, but with the interpreter
 in place of the evaluation environment's. No scorer file is changed and no run record
 is written. --out gets one row per task; the summary printed last names every task
 whose status differs from the baseline's, with its output tails.
+
+The tree of the interpreter is not written: the scorer's two probes of it and every
+program import with -B. So a tree without .pyc files is still its manifest afterwards.
 """
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -38,8 +42,11 @@ def main(argv):
     scratch = Path(a.scratch)
     if scratch.exists():
         raise SystemExit("--scratch exists; give a new folder")
-    print("interpreter:", json.dumps(cb.program_python(a.python)), flush=True)
-    rows = cb.score_all(cfg, spec, tasks, None, a.python, scratch, canonical=True)
+    # The whole path, as given and not followed through links: the sandbox changes folder before
+    # it starts the interpreter, and a path from this folder names nothing there.
+    python = os.path.abspath(a.python)
+    print("interpreter:", json.dumps(cb.program_python(python)), flush=True)
+    rows = cb.score_all(cfg, spec, tasks, None, python, scratch, canonical=True)
     cb.write_jsonl(Path(a.out), rows)
     base = {r["task_id"]: r for r in cb.read_jsonl(Path(a.baseline))}
     excluded = set(spec.get("exclude", {}))
