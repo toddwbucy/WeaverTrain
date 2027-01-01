@@ -946,3 +946,34 @@ def test_gi_scope_the_reverse_bar_is_unchanged():
     src = (GRADER / "grader_report.py").read_text()
     rev = src[src.index("def reverse_bar"):]
     assert "no_rise_shown" not in rev and '"pass": share(a) <= share(b)' in rev
+
+
+def test_a_server_that_is_ready_and_then_refused_is_stopped(tmp_path, monkeypatch):
+    """start() runs inside __enter__. When it raised after the server was up, __exit__ never ran, and the
+    refused server stayed alive and held the card."""
+    import subprocess
+    stand_in = tmp_path / "server.py"
+    stand_in.write_text(
+        "#!/usr/bin/python3\nimport http.server, sys\nport = int(sys.argv[sys.argv.index('--port') + 1])\n"
+        "class H(http.server.BaseHTTPRequestHandler):\n    def do_GET(self):\n        self.send_response(200)\n"
+        "        self.end_headers()\n    def log_message(self, *a):\n        pass\n"
+        "print('build_info: another build', flush=True)\n"
+        "http.server.HTTPServer(('127.0.0.1', port), H).serve_forever()\n", encoding="utf-8")
+    stand_in.chmod(0o755)
+    cfg = {"server": {"context": 1, "flags": [], "cache_on_flags": [], "cache_off_flags": [], "seed": 0,
+                      "ready_seconds": 30, "idle_mib": 0, "build_info": "b"}}
+    started, popen = [], subprocess.Popen
+    monkeypatch.setattr(gs, "gpu_for_bus", lambda bus, idle: 0)
+    monkeypatch.setattr(gs.subprocess, "Popen", lambda *a, **k: started.append(popen(*a, **k)) or started[-1])
+    server = gs.Server(cfg, stand_in, Path("/m"), None, "0000:01:00.0", tmp_path / "log", False)
+    try:
+        with pytest.raises(gs.ServerError, match="does not show the model on the card"):
+            with server:
+                raise AssertionError("the refused server was handed out")
+        assert len(started) == 1 and started[0].poll() is not None, "the refused server is still alive"
+        assert server.proc is None
+    finally:
+        for p in started:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
