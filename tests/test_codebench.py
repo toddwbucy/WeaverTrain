@@ -581,19 +581,23 @@ def test_the_links_on_the_way_to_an_interpreter_are_named(tmp_path):
     assert cmd[cmd.index("/w") + 1:cmd.index("--")] == want
 
 
-def test_the_root_is_changed_by_a_program_named_by_its_whole_path(monkeypatch):
+def test_the_root_is_changed_by_a_program_named_by_its_whole_path(tmp_path, monkeypatch):
     """The sandbox's PATH is /usr/bin:/bin. Where /usr/sbin is a folder of its own, pivot_root stands
-    there, and a call by the bare name finds nothing: the sandbox then refuses every program."""
-    import os
+    there, and a call by the bare name finds nothing: the sandbox then refuses every program. The two
+    folders are made up here, as such a system has them, so the test asks nothing of this machine."""
     import sandbox_init as si
+    for folder in ("bin", "sbin"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "sbin" / "pivot_root").write_text("#!/bin/sh\n")
+    (tmp_path / "sbin" / "pivot_root").chmod(0o755)
     ran = []
+    monkeypatch.setattr(si, "PROGRAM_FOLDERS", (str(tmp_path / "bin"), str(tmp_path / "sbin")), raising=False)
     monkeypatch.setattr(si, "run", lambda *cmd: ran.append(cmd) or True)
     monkeypatch.setattr(si.os, "chdir", lambda path: None)
     monkeypatch.setattr(si.os, "rmdir", lambda path: None)
     si.change_root()
     monkeypatch.undo()
-    assert [os.path.basename(cmd[0]) for cmd in ran] == ["pivot_root", "umount", "mount"]
-    assert os.path.isabs(ran[0][0]) and os.access(ran[0][0], os.X_OK), ran[0]
+    assert [cmd[0] for cmd in ran] == [str(tmp_path / "sbin" / "pivot_root"), "umount", "mount"]
 
 
 def test_a_system_program_is_taken_from_sbin_where_bin_does_not_hold_it(tmp_path, monkeypatch):
